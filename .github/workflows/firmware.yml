@@ -49,6 +49,7 @@ jobs:
           mkdir -p build/delivery
           cp build/dumpling-go-175c.bin README.md dependencies.lock build/delivery/
           cp ../LICENSE components/jz_ui/assets/OFL.txt build/delivery/
+          python tools/collect_notices.py build/project_description.json build/delivery/third-party
           cd build/delivery
           sha256sum dumpling-go-175c.bin > SHA256SUMS
 
