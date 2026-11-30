@@ -10,6 +10,11 @@
 | 启动出品图标、RGB565 画面和字体许可 | [圆屏启动资源](../firmware/components/jz_ui/assets/) |
 | 启动过场、语言首页、会话和诊断 | [LVGL 实现](../firmware/components/jz_ui/jz_ui.c) |
 | 到货刷机和真机自检流程 | [固件指南](../firmware/README.md) |
+| 可直接用于剪辑的 466 × 466 界面图 | [原尺寸 PNG](media/) |
+
+下图由固件的 LVGL 界面在电脑上渲染。会话字幕使用模拟数据，用于设计预览和视频分镜。
+
+![启动、语言首页、模拟会话和自检界面](media/host-ui-preview-contact.png)
 
 ## 到货后优先留档的镜头
 

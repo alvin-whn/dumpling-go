@@ -17,7 +17,7 @@ ASSETS = COMPONENT / "assets"
 MARK_SIZE = 168
 PRODUCER_SIZE = 88
 ASCII = set(range(0x20, 0x7F))
-UI_SYMBOLS = "·饺子游出品电量未知已连接未连英语日语韩语开始设置与诊断原文译文全文见说中文结束录音返回重播麦克风播放测试音和可离线使用"
+UI_SYMBOLS = "©·饺子游出品电量未知已连接未连英语日语韩语开始设置与诊断原文译文全文见说中文结束录音返回重播麦克风播放测试音和可离线使用"
 HEADING_SYMBOLS = "饺子游中英日韩对话设置与诊断"
 PUNCTUATION = "·—‘’“”…、。・ー！？（）「」『』【】《》□，：；％￥＄＋−×"
 

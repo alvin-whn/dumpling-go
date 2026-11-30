@@ -482,6 +482,11 @@ void jz_ui_init(jz_ui_event_cb_t cb, void *ctx)
     lv_obj_fade_in(producer, 230, 0);
     lv_obj_t *credit = center_label(ui.boot_screen, "出品", &jz_font_ui, MUTED, 266, 188);
     lv_obj_fade_in(credit, 200, 60);
+    lv_obj_t *copyright = center_label(ui.boot_screen, "Copyright © 2026 ALVIN EDGE CLOUD.",
+                                       &jz_font_ui, MUTED, 311, 342);
+    lv_obj_fade_in(copyright, 200, 90);
+    lv_obj_t *rights = center_label(ui.boot_screen, "All Rights Reserved.", &jz_font_ui, MUTED, 336, 264);
+    lv_obj_fade_in(rights, 200, 90);
 
     lv_timer_t *next = lv_timer_create(show_boot_mark, 900, NULL);
     lv_timer_set_repeat_count(next, 1);
