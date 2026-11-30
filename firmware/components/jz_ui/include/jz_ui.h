@@ -1,0 +1,67 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    JZ_UI_EVT_SELECT_EN,
+    JZ_UI_EVT_SELECT_JA,
+    JZ_UI_EVT_SELECT_KO,
+    JZ_UI_EVT_START,
+    JZ_UI_EVT_SPEAK_LOCAL,
+    JZ_UI_EVT_SPEAK_OTHER,
+    JZ_UI_EVT_STOP,
+    JZ_UI_EVT_BACK,
+    JZ_UI_EVT_OPEN_SETTINGS,
+    JZ_UI_EVT_REPLAY,
+    JZ_UI_EVT_TEST_MIC,
+    JZ_UI_EVT_TEST_TONE,
+} jz_ui_event_t;
+
+typedef enum {
+    JZ_UI_LANG_EN,
+    JZ_UI_LANG_JA,
+    JZ_UI_LANG_KO,
+    JZ_UI_LANG_COUNT,
+} jz_ui_lang_t;
+
+typedef enum {
+    JZ_UI_PAGE_HOME,
+    JZ_UI_PAGE_CHAT,
+    JZ_UI_PAGE_SETTINGS,
+} jz_ui_page_t;
+
+typedef enum {
+    JZ_UI_PHASE_IDLE,
+    JZ_UI_PHASE_RECORDING,
+    JZ_UI_PHASE_PROCESSING,
+    JZ_UI_PHASE_PLAYING,
+} jz_ui_phase_t;
+
+typedef struct {
+    jz_ui_page_t page;
+    jz_ui_lang_t language;
+    jz_ui_phase_t phase;
+    bool connected;
+    int8_t battery_percent; /**< -1 when unavailable */
+    bool can_replay;
+    const char *status;
+    const char *original;
+    const char *translated;
+} jz_ui_state_t;
+
+typedef void (*jz_ui_event_cb_t)(jz_ui_event_t event, void *ctx);
+
+/** Initialize once, after the default LVGL display starts, with its lock held. */
+void jz_ui_init(jz_ui_event_cb_t cb, void *ctx);
+
+/** Render the caller's state with the display lock held. Text is copied. */
+void jz_ui_set_state(const jz_ui_state_t *state);
+
+#ifdef __cplusplus
+}
+#endif

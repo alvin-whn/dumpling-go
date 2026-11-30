@@ -6,6 +6,10 @@
 
 项目处于设计与原型阶段。首版面向普通话与英语、日语、韩语的六个翻译方向，使用 Waveshare ESP32-S3-Touch-AMOLED-1.75C 和 iPhone。
 
+[固件构建、刷机与板载自检](firmware/README.md) · [BLE 应用协议](docs/ble-protocol.md) · [评奖与拍摄素材](docs/demo-video.md)
+
+板卡固件原型提供出品过场、语言选择、BLE 广播、麦克风录音回放和扬声器测试。真实翻译由后续 iPhone App 接入。
+
 ## 使用流程
 
 1. 在 iPhone 上配对挂件并准备所需语言包。
