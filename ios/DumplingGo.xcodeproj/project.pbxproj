@@ -1,0 +1,258 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B07D018A0000000000000001 /* DumplingGoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A0000000000000011 /* DumplingGoApp.swift */; };
+		B07D018A0000000000000002 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A0000000000000012 /* ConversationView.swift */; };
+		B07D018A0000000000000003 /* DeviceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A0000000000000013 /* DeviceView.swift */; };
+		B07D018A0000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B07D018A0000000000000014 /* Assets.xcassets */; };
+		B07D018A0000000000000005 /* CompanionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A0000000000000016 /* CompanionModel.swift */; };
+		B07D018A0000000000000006 /* AppleSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A0000000000000017 /* AppleSpeech.swift */; };
+		B07D018A0000000000000007 /* BLEWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A0000000000000018 /* BLEWire.swift */; };
+		B07D018A0000000000000008 /* IMAADPCM.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A0000000000000019 /* IMAADPCM.swift */; };
+		B07D018A0000000000000009 /* DumplingBluetooth.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A000000000000001A /* DumplingBluetooth.swift */; };
+		B07D018A000000000000000A /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B07D018A000000000000001B /* PrivacyInfo.xcprivacy */; };
+		B07D018A000000000000000B /* SpeechDirection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07D018A000000000000001C /* SpeechDirection.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B07D018A0000000000000011 /* DumplingGoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DumplingGoApp.swift; sourceTree = "<group>"; };
+		B07D018A0000000000000012 /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationView.swift; sourceTree = "<group>"; };
+		B07D018A0000000000000013 /* DeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceView.swift; sourceTree = "<group>"; };
+		B07D018A0000000000000014 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B07D018A0000000000000015 /* DumplingGo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DumplingGo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B07D018A0000000000000016 /* CompanionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionModel.swift; sourceTree = "<group>"; };
+		B07D018A0000000000000017 /* AppleSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/AppleSpeech.swift; sourceTree = "<group>"; };
+		B07D018A0000000000000018 /* BLEWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLE/BLEWire.swift; sourceTree = "<group>"; };
+		B07D018A0000000000000019 /* IMAADPCM.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLE/IMAADPCM.swift; sourceTree = "<group>"; };
+		B07D018A000000000000001A /* DumplingBluetooth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLE/DumplingBluetooth.swift; sourceTree = "<group>"; };
+		B07D018A000000000000001B /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		B07D018A000000000000001C /* SpeechDirection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/SpeechDirection.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B07D018A0000000000000021 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		B07D018A0000000000000031 = {
+			isa = PBXGroup;
+			children = (
+				B07D018A0000000000000032 /* DumplingGo */,
+				B07D018A0000000000000033 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		B07D018A0000000000000032 /* DumplingGo */ = {
+			isa = PBXGroup;
+			children = (
+				B07D018A0000000000000011 /* DumplingGoApp.swift */,
+				B07D018A0000000000000012 /* ConversationView.swift */,
+				B07D018A0000000000000013 /* DeviceView.swift */,
+				B07D018A0000000000000016 /* CompanionModel.swift */,
+				B07D018A0000000000000017 /* AppleSpeech.swift */,
+				B07D018A000000000000001C /* SpeechDirection.swift */,
+				B07D018A0000000000000018 /* BLEWire.swift */,
+				B07D018A0000000000000019 /* IMAADPCM.swift */,
+				B07D018A000000000000001A /* DumplingBluetooth.swift */,
+				B07D018A0000000000000014 /* Assets.xcassets */,
+				B07D018A000000000000001B /* PrivacyInfo.xcprivacy */,
+			);
+			path = DumplingGo;
+			sourceTree = "<group>";
+		};
+		B07D018A0000000000000033 /* Products */ = {
+			isa = PBXGroup;
+			children = (B07D018A0000000000000015 /* DumplingGo.app */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B07D018A0000000000000041 /* DumplingGo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B07D018A0000000000000082 /* Build configuration list for PBXNativeTarget "DumplingGo" */;
+			buildPhases = (
+				B07D018A0000000000000061 /* Sources */,
+				B07D018A0000000000000021 /* Frameworks */,
+				B07D018A0000000000000062 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = DumplingGo;
+			productName = DumplingGo;
+			productReference = B07D018A0000000000000015 /* DumplingGo.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B07D018A0000000000000051 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					B07D018A0000000000000041 = {CreatedOnToolsVersion = 16.0; };
+				};
+			};
+			buildConfigurationList = B07D018A0000000000000081 /* Build configuration list for PBXProject "DumplingGo" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = ("zh-Hans", Base);
+			mainGroup = B07D018A0000000000000031;
+			productRefGroup = B07D018A0000000000000033 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (B07D018A0000000000000041 /* DumplingGo */);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B07D018A0000000000000061 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B07D018A0000000000000001 /* DumplingGoApp.swift in Sources */,
+				B07D018A0000000000000002 /* ConversationView.swift in Sources */,
+				B07D018A0000000000000003 /* DeviceView.swift in Sources */,
+				B07D018A0000000000000005 /* CompanionModel.swift in Sources */,
+				B07D018A0000000000000006 /* AppleSpeech.swift in Sources */,
+				B07D018A000000000000000B /* SpeechDirection.swift in Sources */,
+				B07D018A0000000000000007 /* BLEWire.swift in Sources */,
+				B07D018A0000000000000008 /* IMAADPCM.swift in Sources */,
+				B07D018A0000000000000009 /* DumplingBluetooth.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B07D018A0000000000000062 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B07D018A0000000000000004 /* Assets.xcassets in Resources */,
+				B07D018A000000000000000A /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		B07D018A0000000000000071 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		B07D018A0000000000000072 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		B07D018A0000000000000073 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "饺子游";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "用蓝牙连接饺子游挂件，接收挂件语音并将翻译结果送回挂件。";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "在 iPhone 上识别饺子游挂件传来的语音，以生成原文和译文。";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alvinedgecloud.dumplinggo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B07D018A0000000000000074 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "饺子游";
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "用蓝牙连接饺子游挂件，接收挂件语音并将翻译结果送回挂件。";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "在 iPhone 上识别饺子游挂件传来的语音，以生成原文和译文。";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alvinedgecloud.dumplinggo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		B07D018A0000000000000081 /* Build configuration list for PBXProject "DumplingGo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B07D018A0000000000000071 /* Debug */,
+				B07D018A0000000000000072 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B07D018A0000000000000082 /* Build configuration list for PBXNativeTarget "DumplingGo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B07D018A0000000000000073 /* Debug */,
+				B07D018A0000000000000074 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B07D018A0000000000000051 /* Project object */;
+}
