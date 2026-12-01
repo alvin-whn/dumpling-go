@@ -54,6 +54,8 @@ idf.py merge-bin --format raw --flash-offset 0x0 --output dumpling-go-175c.bin
 | 检查有电池或 USB 供电时的状态 | 读到有效电量时显示电量。无电池时电量可以未知。 |
 | 用通用 BLE 调试器扫描并连接 | 扫描响应中的设备名为 `Dumpling Go`。进入自定义服务可读 Device Info。订阅 Control 和 Audio Up 后，核对手机系统弹窗和挂件的六位数字，一致时在两边确认。认证完成后按 BLE 文档发送 HELLO。 |
 
+请在挂件空闲时发起配对。录音和播报时，挂件会拒绝新的配对请求，当前音频可继续完成。
+
 ### 重复与故障验收
 
 | 场景 | 建议验收方式 |

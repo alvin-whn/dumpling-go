@@ -125,6 +125,7 @@ typedef struct {
     unsigned audio_faults;
     unsigned link_recoveries;
     unsigned pairing_timeouts;
+    unsigned pairing_busy;
     unsigned setup_timeouts;
 
     control_t outbox[OUTBOX_DEPTH];
@@ -181,13 +182,13 @@ static void log_health(const app_t *app, const char *event)
     ESP_LOGI("jz_health",
              "event=%s version=%s reset=%d uptime_ms=%lld heap_min=%u psram_free=%u "
              "stack_min=%u ble=%d authenticated=%d ready=%d audio_faults=%u reconnects=%u "
-             "pair_timeouts=%u setup_timeouts=%u touch_overruns=%u ble_overruns=%u",
+             "pair_timeouts=%u pair_busy=%u setup_timeouts=%u touch_overruns=%u ble_overruns=%u",
              event, esp_app_get_description()->version, (int)esp_reset_reason(),
              (long long)now_ms(),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
              app->ble_enabled, app->link.authenticated, app->peer_ready, app->audio_faults,
-             app->link_recoveries, app->pairing_timeouts, app->setup_timeouts,
+             app->link_recoveries, app->pairing_timeouts, app->pairing_busy, app->setup_timeouts,
              atomic_load_explicit(&app->touch_overruns, memory_order_relaxed),
              atomic_load_explicit(&app->ble_overruns, memory_order_relaxed));
 }
@@ -431,12 +432,21 @@ static bool reply_to_pairing(app_t *app, bool accepted)
     return true;
 }
 
-static void service_pairing_deadline(app_t *app)
+static void service_pairing(app_t *app)
 {
-    if (app->link.pairing_pending && !app->pairing_submitted && now_ms() >= app->pairing_until &&
-        reply_to_pairing(app, false)) {
-        ++app->pairing_timeouts;
-        if (app->mode == APP_IDLE) {
+    if (!app->link.pairing_pending || app->pairing_submitted) {
+        return;
+    }
+    if (app->mode != APP_IDLE) {
+        // A new peer must not interrupt a local recording or replay. Reject it
+        // immediately so the phone can retry after the device returns to idle.
+        if (reply_to_pairing(app, false)) {
+            ++app->pairing_busy;
+            ESP_LOGI(TAG, "Pairing declined while audio is active");
+        }
+    } else if (now_ms() >= app->pairing_until) {
+        if (reply_to_pairing(app, false)) {
+            ++app->pairing_timeouts;
             show_status(app, "配对超时，请重试");
         }
     }
@@ -1167,7 +1177,7 @@ static void service_events(app_t *app)
 {
     sync_link(app);
     service_link_setup_deadline(app);
-    service_pairing_deadline(app);
+    service_pairing(app);
     control_completion_t completion;
     if (xQueueReceive(app->control_completions, &completion, 0) == pdTRUE) {
         complete_control(app, &completion);

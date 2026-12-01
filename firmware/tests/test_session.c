@@ -223,11 +223,17 @@ static void test_pairing_timeout_and_redacted_health(void)
     service_events(&app);
     render(&app);
     assert(!app.ui.pairing_pending);
+    assert(stub.pair_replies == 1 && !stub.pair_accepted && app.pairing_busy == 1 && app.mode == APP_PLAY);
 
+    reset(&app);
+    stub.link.authenticated = false;
+    stub.link.pairing_pending = true;
+    stub.link.pairing_number = 913256;
+    service_events(&app);
     host_now_ms += PAIRING_RESPONSE_MS;
     service_events(&app);
     assert(stub.pair_replies == 1 && !stub.pair_accepted && app.pairing_timeouts == 1);
-    assert(app.mode == APP_PLAY);
+    assert(app.mode == APP_IDLE);
 
     strcpy(app.transcript[0].value, "private test transcript");
     app.text_ready = true;
