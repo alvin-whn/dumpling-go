@@ -2,6 +2,9 @@
 
 #include <string.h>
 
+#ifdef JZ_BOARD_HOST_TEST
+#include "jz_board_test_platform.h"
+#else
 #include "bsp/esp32_s3_touch_amoled_1_75c.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -12,6 +15,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#endif
 
 #if LVGL_VERSION_MAJOR != 9
 #error "jz_board requires LVGL 9"

@@ -1,0 +1,24 @@
+#ifdef _WIN32
+.section .rdata,"dr"
+#else
+.section .rodata
+#endif
+
+.balign 4
+.global _binary_jz_mark_rgb565_start
+_binary_jz_mark_rgb565_start:
+.incbin "@HOST_ASSETS@/jz_mark.rgb565"
+
+.balign 4
+.global _binary_jz_producer_rgb565_start
+_binary_jz_producer_rgb565_start:
+.incbin "@HOST_ASSETS@/jz_producer.rgb565"
+
+.balign 4
+.global _binary_jz_font_body_glyphs_bin_start
+_binary_jz_font_body_glyphs_bin_start:
+.incbin "@HOST_ASSETS@/jz_font_body_glyphs.bin"
+
+#ifdef __ELF__
+.section .note.GNU-stack,"",%progbits
+#endif

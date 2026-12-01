@@ -17,8 +17,8 @@ ASSETS = COMPONENT / "assets"
 MARK_SIZE = 168
 PRODUCER_SIZE = 88
 ASCII = set(range(0x20, 0x7F))
-UI_SYMBOLS = "©·饺子游出品电量未知已连接未连英语日语韩语开始设置与诊断原文译文全文见说中文结束录音返回重播麦克风播放测试音和可离线使用"
-HEADING_SYMBOLS = "饺子游中英日韩对话设置与诊断"
+UI_SYMBOLS = "©·饺子游出品电量未知已连接未连英语日语韩语开始设置与诊断原文译文全文见说中文结束录音返回重播麦克风播放测试音和可离线使用确认拒绝"
+HEADING_SYMBOLS = "饺子游中英日韩对话设置与诊断蓝牙配对"
 PUNCTUATION = "·—‘’“”…、。・ー！？（）「」『』【】《》□，：；％￥＄＋−×"
 
 
@@ -114,6 +114,7 @@ def main():
         raise ValueError("The input font lacks one or more UI characters")
     convert_font(args.converter, args.font, "jz_font_ui", 18, 4, ui)
     convert_font(args.converter, args.font, "jz_font_heading", 30, 4, heading)
+    convert_font(args.converter, args.font, "jz_font_pairing", 54, 4, set(map(ord, "-0123456789")))
     convert_font(args.converter, args.font, "jz_font_body", 23, 2, body & supported)
 
 

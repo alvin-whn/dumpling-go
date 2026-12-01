@@ -11,8 +11,14 @@
 #include "host/ble_sm.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
+#include "sdkconfig.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+
+#if !defined(CONFIG_BT_NIMBLE_SECURITY_ENABLE) || !defined(CONFIG_BT_NIMBLE_SM_SC) || \
+    defined(CONFIG_BT_NIMBLE_SM_SC_DEBUG_KEYS)
+#error "Dumpling Go requires NimBLE Secure Connections with production keys"
+#endif
 
 #define PREFERRED_ATT_MTU (JZ_BLE_MAX_VALUE_LEN + 3)
 #define TX_QUEUE_DEPTH 8
@@ -22,6 +28,12 @@
 #define ADV_RETRY_MS 1000
 #define PAIR_RETRY_LIMIT 3
 #define PAIR_RETRY_MS 200
+#define PAIR_START_TIMEOUT_MS 30000
+#define PAIR_CONFIRMATION_MS 26000
+#define PAIR_FINISH_TIMEOUT_MS 8000
+#define PAIR_DISCONNECT_RETRY_MS 500
+#define PAIR_NUMBER_MAX 999999u
+#define SECURE_KEY_SIZE 16
 
 #define JZ_UUID(last) \
     BLE_UUID128_INIT(last, 0x17, 0x5a, 0xec, 0x1d, 0x2d, 0x4d, 0x8d, \
@@ -33,6 +45,12 @@ typedef struct {
     bool control;
     uint8_t data[JZ_BLE_MAX_VALUE_LEN];
 } tx_request_t;
+
+typedef enum {
+    PAIR_NO_DECISION,
+    PAIR_ACCEPTED,
+    PAIR_REJECTED,
+} pairing_decision_t;
 
 static const char *TAG = "jz_ble";
 static const ble_uuid128_t service_uuid = JZ_UUID(0x60);
@@ -46,11 +64,17 @@ static jz_ble_link_t link_state;
 static bool initialized;
 static uint32_t control_generation;
 static uint32_t disconnect_generation;
+static uint32_t pairing_generation;
+static uint32_t pairing_number;
+static pairing_decision_t pairing_decision;
 
 /* The handle and the indication call state belong to the NimBLE host task. */
 static uint16_t peer_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint32_t indication_generation;
 static bool termination_started;
+static bool pairing_started;
+static bool pairing_confirmed;
+static bool pairing_failed;
 static unsigned tx_retry_count;
 static bool tx_backing_off;
 static unsigned pair_retry_count;
@@ -70,6 +94,7 @@ static struct ble_npl_event tx_event;
 static struct ble_npl_callout tx_retry;
 static struct ble_npl_callout adv_retry;
 static struct ble_npl_callout pair_retry;
+static struct ble_npl_callout pair_timeout;
 
 static int gap_event_cb(struct ble_gap_event *event, void *context);
 static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
@@ -88,7 +113,10 @@ static const struct ble_gatt_chr_def characteristics[] = {
         .uuid = &control_uuid.u,
         .access_cb = gatt_access,
         .val_handle = &control_handle,
-        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_INDICATE,
+        /* The CCCD stays accessible to trigger SMP on subscribe. */
+        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC |
+                 BLE_GATT_CHR_F_WRITE_AUTHEN | BLE_GATT_CHR_F_INDICATE,
+        .min_key_size = SECURE_KEY_SIZE,
     },
     {
         .uuid = &audio_up_uuid.u,
@@ -100,7 +128,8 @@ static const struct ble_gatt_chr_def characteristics[] = {
         .uuid = &audio_down_uuid.u,
         .access_cb = gatt_access,
         .val_handle = &audio_down_handle,
-        .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
+        .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN,
+        .min_key_size = SECURE_KEY_SIZE,
     },
     {0},
 };
@@ -160,6 +189,9 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
     if (conn_handle != peer_handle || !link.encrypted || termination_started) {
         return BLE_ATT_ERR_INSUFFICIENT_ENC;
     }
+    if (!link.authenticated) {
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
 
     uint16_t len = OS_MBUF_PKTLEN(context->om);
     uint8_t data[JZ_BLE_MAX_VALUE_LEN];
@@ -193,7 +225,7 @@ static uint32_t next_generation(uint32_t generation)
 /* The caller holds state_lock so losing readiness cannot race a queue reservation. */
 static bool ready_locked(void)
 {
-    return link_state.connected && link_state.encrypted &&
+    return link_state.connected && link_state.encrypted && link_state.authenticated &&
            link_state.control_subscribed && link_state.audio_subscribed;
 }
 
@@ -217,6 +249,7 @@ static esp_err_t enqueue_tx(uint32_t generation, bool control, const void *data,
     portENTER_CRITICAL(&state_lock);
     esp_err_t result = ESP_OK;
     if (!link_state.connected || link_state.generation != generation || !link_state.encrypted ||
+        !link_state.authenticated ||
         disconnect_generation == generation ||
         !(control ? link_state.control_subscribed : link_state.audio_subscribed)) {
         result = ESP_ERR_INVALID_STATE;
@@ -269,6 +302,27 @@ esp_err_t jz_ble_disconnect(uint32_t generation)
     return ESP_OK;
 }
 
+esp_err_t jz_ble_confirm_pairing(uint32_t generation, uint32_t number, bool accepted)
+{
+    if (number > PAIR_NUMBER_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    pairing_decision_t decision = accepted ? PAIR_ACCEPTED : PAIR_REJECTED;
+    portENTER_CRITICAL(&state_lock);
+    bool matching = link_state.connected && link_state.generation == generation &&
+                    pairing_generation == generation && pairing_number == number;
+    bool queue = matching && link_state.pairing_pending && pairing_decision == PAIR_NO_DECISION;
+    bool duplicate = matching && pairing_decision == decision;
+    if (queue) {
+        pairing_decision = decision;
+    }
+    portEXIT_CRITICAL(&state_lock);
+    if (queue) {
+        xTaskNotifyGive(tx_scheduler);
+    }
+    return queue || duplicate ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
 static esp_err_t tx_status(int rc)
 {
     switch (rc) {
@@ -297,9 +351,84 @@ static bool temporarily_busy(int rc)
     return rc == BLE_HS_ENOMEM || rc == BLE_HS_EAGAIN || rc == BLE_HS_EBUSY;
 }
 
+static void fail_pairing(esp_err_t status)
+{
+    if (pairing_failed || peer_handle == BLE_HS_CONN_HANDLE_NONE) {
+        return;
+    }
+    pairing_failed = true;
+    pairing_confirmed = false;
+    ble_npl_callout_stop(&pair_retry);
+    ble_npl_callout_stop(&pair_timeout);
+    portENTER_CRITICAL(&state_lock);
+    bool was_ready = ready_locked();
+    link_state.pairing_pending = false;
+    link_state.pairing_number = 0;
+    link_state.authenticated = false;
+    if (was_ready) {
+        link_state.generation = next_generation(link_state.generation);
+    }
+    disconnect_generation = link_state.generation;
+    portEXIT_CRITICAL(&state_lock);
+    emit(JZ_BLE_EVENT_LINK_CHANGED, status, NULL, 0);
+    xTaskNotifyGive(tx_scheduler);
+}
+
+static bool apply_pairing_decision(bool expired)
+{
+    portENTER_CRITICAL(&state_lock);
+    bool current = link_state.connected && link_state.pairing_pending &&
+                   pairing_generation == link_state.generation && pairing_number == link_state.pairing_number;
+    pairing_decision_t decision = expired ? PAIR_REJECTED : pairing_decision;
+    bool apply = current && decision != PAIR_NO_DECISION;
+    if (apply) {
+        link_state.pairing_pending = false;
+        link_state.pairing_number = 0;
+        pairing_decision = decision;
+    }
+    portEXIT_CRITICAL(&state_lock);
+    if (!apply) {
+        return false;
+    }
+
+    pairing_confirmed = decision == PAIR_ACCEPTED;
+    if (pairing_confirmed) {
+        if (ble_npl_callout_reset(&pair_timeout, ble_npl_time_ms_to_ticks32(PAIR_FINISH_TIMEOUT_MS)) != BLE_NPL_OK) {
+            fail_pairing(ESP_FAIL);
+            return true;
+        }
+        emit(JZ_BLE_EVENT_LINK_CHANGED, ESP_OK, NULL, 0);
+    }
+    struct ble_sm_io result = {
+        .action = BLE_SM_IOACT_NUMCMP,
+        .numcmp_accept = pairing_confirmed,
+    };
+    /* Inject after returning from the GAP callback that requested the choice. */
+    int rc = ble_sm_inject_io(peer_handle, &result);
+    if (rc != 0 || decision != PAIR_ACCEPTED) {
+        fail_pairing(expired ? ESP_ERR_TIMEOUT : ESP_FAIL);
+    }
+    return true;
+}
+
+static void pairing_timed_out(struct ble_npl_event *event)
+{
+    (void)event;
+    if (pairing_failed) {
+        xTaskNotifyGive(tx_scheduler);
+    } else if (!apply_pairing_decision(true)) {
+        jz_ble_link_t link;
+        jz_ble_get_link(&link);
+        if (link.connected && !link.authenticated) {
+            fail_pairing(ESP_ERR_TIMEOUT);
+        }
+    }
+}
+
 static int send_to_peer(const tx_request_t *request, const jz_ble_link_t *link)
 {
-    if (!link->encrypted || !(request->control ? link->control_subscribed : link->audio_subscribed)) {
+    if (!link->encrypted || !link->authenticated ||
+        !(request->control ? link->control_subscribed : link->audio_subscribed)) {
         return BLE_HS_ENOTCONN;
     }
     if (request->len > link->max_value_len) {
@@ -341,10 +470,14 @@ static bool process_disconnect_request(void)
         return true;
     }
 
+    ESP_LOGW(TAG, "Could not request disconnect (%d)", rc);
+    if (pairing_failed) {
+        ble_npl_callout_reset(&pair_timeout, ble_npl_time_ms_to_ticks32(PAIR_DISCONNECT_RETRY_MS));
+        return true;
+    }
     portENTER_CRITICAL(&state_lock);
     disconnect_generation = 0;
     portEXIT_CRITICAL(&state_lock);
-    ESP_LOGW(TAG, "Could not request disconnect (%d)", rc);
     emit(JZ_BLE_EVENT_LINK_CHANGED, tx_status(rc), NULL, 0);
     return false;
 }
@@ -352,7 +485,11 @@ static bool process_disconnect_request(void)
 static void drain_tx(struct ble_npl_event *event)
 {
     (void)event;
-    if (process_disconnect_request() || tx_backing_off) {
+    if (process_disconnect_request()) {
+        return;
+    }
+    apply_pairing_decision(false);
+    if (pairing_failed || tx_backing_off) {
         return;
     }
     tx_request_t request;
@@ -443,9 +580,13 @@ static void disconnect_link(esp_err_t status)
 {
     peer_handle = BLE_HS_CONN_HANDLE_NONE;
     termination_started = false;
+    pairing_started = false;
+    pairing_confirmed = false;
+    pairing_failed = false;
     indication_generation = 0;
     pair_retry_count = 0;
     ble_npl_callout_stop(&pair_retry);
+    ble_npl_callout_stop(&pair_timeout);
     ble_npl_callout_stop(&tx_retry);
     tx_backing_off = false;
     tx_retry_count = 0;
@@ -456,6 +597,9 @@ static void disconnect_link(esp_err_t status)
     };
     control_generation = 0;
     disconnect_generation = 0;
+    pairing_generation = 0;
+    pairing_number = 0;
+    pairing_decision = PAIR_NO_DECISION;
     portEXIT_CRITICAL(&state_lock);
     xTaskNotifyGive(tx_scheduler);
     if (was_connected) {
@@ -485,7 +629,7 @@ static void update_subscription(const struct ble_gap_event *event)
         link_state.generation = next_generation(link_state.generation);
     }
     bool pair = changing_control && changed && link_state.control_subscribed &&
-                !link_state.encrypted;
+                !link_state.authenticated && !link_state.pairing_pending;
     portEXIT_CRITICAL(&state_lock);
     if (changed) {
         emit(JZ_BLE_EVENT_LINK_CHANGED, ESP_OK, NULL, 0);
@@ -505,11 +649,16 @@ static void request_pairing(struct ble_npl_event *event)
     (void)event;
     jz_ble_link_t link;
     jz_ble_get_link(&link);
-    if (!link.connected || !link.control_subscribed || link.encrypted || termination_started) {
+    if (!link.connected || !link.control_subscribed || link.authenticated ||
+        pairing_started || pairing_failed || termination_started) {
         return;
     }
     int rc = ble_gap_security_initiate(peer_handle);
     if (rc == 0 || rc == BLE_HS_EALREADY) {
+        pairing_started = true;
+        if (ble_npl_callout_reset(&pair_timeout, ble_npl_time_ms_to_ticks32(PAIR_START_TIMEOUT_MS)) != BLE_NPL_OK) {
+            fail_pairing(ESP_FAIL);
+        }
         return;
     }
     if (temporarily_busy(rc) && pair_retry_count < PAIR_RETRY_LIMIT) {
@@ -519,7 +668,40 @@ static void request_pairing(struct ble_npl_event *event)
         }
     }
     ESP_LOGW(TAG, "Pairing request failed (%d)", rc);
-    emit(JZ_BLE_EVENT_LINK_CHANGED, tx_status(rc), NULL, 0);
+    fail_pairing(tx_status(rc));
+}
+
+static void show_comparison(const struct ble_gap_event *event)
+{
+    if (event->passkey.conn_handle != peer_handle || termination_started || pairing_failed) {
+        return;
+    }
+    if (event->passkey.params.action != BLE_SM_IOACT_NUMCMP) {
+        fail_pairing(ESP_ERR_NOT_SUPPORTED);
+        return;
+    }
+    uint32_t number = event->passkey.params.numcmp;
+    portENTER_CRITICAL(&state_lock);
+    bool valid = number <= PAIR_NUMBER_MAX && pairing_generation == 0 && disconnect_generation == 0;
+    if (valid) {
+        pairing_generation = link_state.generation;
+        pairing_number = number;
+        link_state.pairing_pending = true;
+        link_state.pairing_number = number;
+    }
+    portEXIT_CRITICAL(&state_lock);
+    if (!valid) {
+        fail_pairing(ESP_ERR_NOT_SUPPORTED);
+        return;
+    }
+
+    pairing_started = true;
+    ble_npl_callout_stop(&pair_retry);
+    if (ble_npl_callout_reset(&pair_timeout, ble_npl_time_ms_to_ticks32(PAIR_CONFIRMATION_MS)) != BLE_NPL_OK) {
+        fail_pairing(ESP_FAIL);
+        return;
+    }
+    emit(JZ_BLE_EVENT_LINK_CHANGED, ESP_OK, NULL, 0);
 }
 
 static int gap_event_cb(struct ble_gap_event *event, void *context)
@@ -551,8 +733,12 @@ static int gap_event_cb(struct ble_gap_event *event, void *context)
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         if (event->disconnect.conn.conn_handle == peer_handle) {
+            bool back_off = pairing_failed;
             disconnect_link(ESP_OK);
-            advertise(NULL);
+            if (!back_off ||
+                ble_npl_callout_reset(&adv_retry, ble_npl_time_ms_to_ticks32(ADV_RETRY_MS)) != BLE_NPL_OK) {
+                advertise(NULL);
+            }
         }
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -561,22 +747,38 @@ static int gap_event_cb(struct ble_gap_event *event, void *context)
     case BLE_GAP_EVENT_SUBSCRIBE:
         update_subscription(event);
         break;
+    case BLE_GAP_EVENT_PASSKEY_ACTION:
+        show_comparison(event);
+        break;
+    case BLE_GAP_EVENT_REPEAT_PAIRING:
+        if (event->repeat_pairing.conn_handle == peer_handle) {
+            fail_pairing(ESP_ERR_INVALID_STATE);
+        }
+        return BLE_GAP_REPEAT_PAIRING_IGNORE;
     case BLE_GAP_EVENT_ENC_CHANGE: {
         if (event->enc_change.conn_handle != peer_handle) {
             break;
         }
         struct ble_gap_conn_desc description;
-        bool encrypted = ble_gap_conn_find(peer_handle, &description) == 0 &&
-                         description.sec_state.encrypted;
+        bool encrypted = ble_gap_conn_find(peer_handle, &description) == 0 && description.sec_state.encrypted;
+        bool authenticated = encrypted && event->enc_change.status == 0 && pairing_confirmed && !pairing_failed &&
+                             description.sec_state.authenticated && description.sec_state.key_size == SECURE_KEY_SIZE;
         ble_npl_callout_stop(&pair_retry);
         portENTER_CRITICAL(&state_lock);
         bool was_ready = ready_locked();
         link_state.encrypted = encrypted;
+        link_state.authenticated = authenticated;
         if (was_ready && !ready_locked()) {
             link_state.generation = next_generation(link_state.generation);
         }
         portEXIT_CRITICAL(&state_lock);
-        emit(JZ_BLE_EVENT_LINK_CHANGED, tx_status(event->enc_change.status), NULL, 0);
+        if (authenticated) {
+            ble_npl_callout_stop(&pair_timeout);
+            emit(JZ_BLE_EVENT_LINK_CHANGED, ESP_OK, NULL, 0);
+        } else {
+            esp_err_t status = event->enc_change.status == 0 ? ESP_ERR_INVALID_STATE : tx_status(event->enc_change.status);
+            fail_pairing(status);
+        }
         break;
     }
     case BLE_GAP_EVENT_MTU: {
@@ -653,9 +855,10 @@ esp_err_t jz_ble_init(jz_ble_event_callback_t callback, void *context)
     }
     ble_hs_cfg.reset_cb = host_reset;
     ble_hs_cfg.sync_cb = host_sync;
-    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_YESNO;
     ble_hs_cfg.sm_sc = 1;
-    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc_only = 1;
+    ble_hs_cfg.sm_mitm = 1;
     ble_hs_cfg.sm_bonding = 0;
     ble_hs_cfg.sm_our_key_dist = 0;
     ble_hs_cfg.sm_their_key_dist = 0;
@@ -689,6 +892,7 @@ esp_err_t jz_ble_init(jz_ble_event_callback_t callback, void *context)
         {&tx_retry, retry_tx},
         {&adv_retry, advertise},
         {&pair_retry, request_pairing},
+        {&pair_timeout, pairing_timed_out},
     };
     size_t started_timers = 0;
     for (; started_timers < sizeof(timers) / sizeof(timers[0]); ++started_timers) {

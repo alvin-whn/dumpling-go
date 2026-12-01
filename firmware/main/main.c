@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <math.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -8,8 +9,10 @@
 #ifdef JZ_HOST_TEST
 #include "test_platform.h"
 #else
+#include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -32,6 +35,8 @@ enum {
     TOUCH_QUEUE_DEPTH = 8,
     UPLOAD_BUDGET = 16,
     OUTBOX_DEPTH = 8,
+    PAIRING_RESPONSE_MS = 25000,
+    LINK_SETUP_MS = 60000,
     IDLE_BRIGHTNESS = 18,
     ACTIVE_BRIGHTNESS = 65,
     DIM_AFTER_MS = 45000,
@@ -77,6 +82,12 @@ typedef struct {
 } audio_failure_t;
 
 typedef struct {
+    jz_ui_event_t action;
+    uint32_t pairing_generation;
+    uint32_t pairing_number;
+} touch_event_t;
+
+typedef struct {
     char value[JZ_WIRE_TEXT_MAX + 1];
     uint16_t size;
     uint16_t received;
@@ -97,11 +108,25 @@ typedef struct {
     bool hello_pending;
     bool link_restarting;
     bool dimmed;
+    bool pairing_submitted;
     int64_t dim_at;
     int64_t battery_at;
     int64_t deadline;
     int64_t transfer_limit;
     int64_t disconnect_at;
+    int64_t pairing_until;
+    int64_t link_setup_until;
+    /* Accessed only under the LVGL display lock. */
+    uint32_t displayed_pairing_generation;
+    uint32_t displayed_pairing_number;
+
+    atomic_uint touch_overruns;
+    atomic_uint ble_overruns;
+    unsigned audio_faults;
+    unsigned link_recoveries;
+    unsigned pairing_timeouts;
+    unsigned pairing_busy;
+    unsigned setup_timeouts;
 
     control_t outbox[OUTBOX_DEPTH];
     size_t first_control;
@@ -146,6 +171,28 @@ static void show_status(app_t *app, const char *text)
     app->ui_dirty = true;
 }
 
+static bool pairing_visible(const app_t *app)
+{
+    return app->link.pairing_pending && !app->pairing_submitted &&
+           !app->link_restarting && app->mode == APP_IDLE;
+}
+
+static void log_health(const app_t *app, const char *event)
+{
+    ESP_LOGI("jz_health",
+             "event=%s version=%s reset=%d uptime_ms=%lld heap_min=%u psram_free=%u "
+             "stack_min=%u ble=%d authenticated=%d ready=%d audio_faults=%u reconnects=%u "
+             "pair_timeouts=%u pair_busy=%u setup_timeouts=%u touch_overruns=%u ble_overruns=%u",
+             event, esp_app_get_description()->version, (int)esp_reset_reason(),
+             (long long)now_ms(),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)uxTaskGetStackHighWaterMark(NULL),
+             app->ble_enabled, app->link.authenticated, app->peer_ready, app->audio_faults,
+             app->link_recoveries, app->pairing_timeouts, app->pairing_busy, app->setup_timeouts,
+             atomic_load_explicit(&app->touch_overruns, memory_order_relaxed),
+             atomic_load_explicit(&app->ble_overruns, memory_order_relaxed));
+}
+
 static void render(app_t *app)
 {
     if (!app->ui_dirty || !jz_board_display_lock(25)) {
@@ -172,6 +219,11 @@ static void render(app_t *app)
     app->ui.can_replay = app->mode == APP_IDLE && app->replay > 0 && app->replay_is_translation;
     app->ui.original = app->text_ready ? app->transcript[0].value : NULL;
     app->ui.translated = app->text_ready ? app->transcript[1].value : NULL;
+    app->ui.pairing_pending = pairing_visible(app);
+    app->displayed_pairing_generation = app->ui.pairing_pending ? app->link.generation : 0;
+    app->displayed_pairing_number = app->ui.pairing_pending ? app->link.pairing_number : 0;
+    app->ui.pairing_token = app->displayed_pairing_generation;
+    app->ui.pairing_number = app->displayed_pairing_number;
     jz_ui_set_state(&app->ui);
     jz_board_display_unlock();
     app->ui_dirty = false;
@@ -209,7 +261,7 @@ static void clear_controls(app_t *app)
 
 static bool link_usable(const jz_ble_link_t *link)
 {
-    return link->connected && link->encrypted && link->control_subscribed &&
+    return link->connected && link->encrypted && link->authenticated && link->control_subscribed &&
            link->audio_subscribed && link->max_value_len >= JZ_WIRE_CONTROL_MAX &&
            link->max_value_len <= JZ_BLE_MAX_VALUE_LEN;
 }
@@ -279,12 +331,16 @@ static void stop_audio(app_t *app)
     }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Could not stop audio: %s", esp_err_to_name(err));
+        ++app->audio_faults;
     }
 }
 
 static void cancel(app_t *app, uint8_t reason, const char *status)
 {
     stop_audio(app);
+    if (reason == JZ_CANCEL_AUDIO) {
+        ++app->audio_faults;
+    }
     if (app->turn != 0 && reason != 0) {
         uint8_t value[4] = { JZ_NOTIFY_CANCEL, 0, 0, reason };
         jz_wire_put_u16(value + 1, app->turn);
@@ -316,12 +372,18 @@ static void session_lost(app_t *app, const char *status)
     app->ui_dirty = true;
 }
 
+static void request_link_recovery(app_t *app, const char *status)
+{
+    ++app->link_recoveries;
+    app->link_restarting = true;
+    app->disconnect_at = now_ms();
+    session_lost(app, status);
+}
+
 static void reconnect_after_control_failure(app_t *app, esp_err_t error)
 {
     ESP_LOGW(TAG, "BLE control failed: %s", esp_err_to_name(error));
-    app->link_restarting = true;
-    app->disconnect_at = now_ms();
-    session_lost(app, "蓝牙连接异常，请重连");
+    request_link_recovery(app, "蓝牙连接异常，请重连");
 }
 
 static void sync_link(app_t *app)
@@ -330,9 +392,13 @@ static void sync_link(app_t *app)
     if (!app->ble_enabled || jz_ble_get_link(&link) != ESP_OK) {
         return;
     }
+    const bool generation_changed = link.generation != app->link.generation;
+    const bool challenge_changed = link.pairing_pending != app->link.pairing_pending ||
+        (link.pairing_pending && (generation_changed ||
+                                  link.pairing_number != app->link.pairing_number));
     bool had_session = app->peer_ready || app->hello_pending;
-    if (app->link.generation != link.generation || (had_session && !link_usable(&link))) {
-        if (app->link.generation != link.generation || !link.connected) {
+    if (generation_changed || (had_session && !link_usable(&link))) {
+        if (generation_changed || !link.connected) {
             app->link_restarting = false;
         }
         const char *status = "等待 iPhone 连接";
@@ -341,7 +407,57 @@ static void sync_link(app_t *app)
         }
         session_lost(app, status);
     }
+    if (generation_changed || link.connected != app->link.connected) {
+        app->link_setup_until = link.connected ? now_ms() + LINK_SETUP_MS : 0;
+    }
     app->link = link;
+    if (challenge_changed) {
+        app->pairing_submitted = false;
+        app->pairing_until = link.pairing_pending ? now_ms() + PAIRING_RESPONSE_MS : 0;
+        if (pairing_visible(app)) {
+            display_active(app);
+        }
+        app->ui_dirty = true;
+    }
+}
+
+static bool reply_to_pairing(app_t *app, bool accepted)
+{
+    esp_err_t result = jz_ble_confirm_pairing(app->link.generation, app->link.pairing_number, accepted);
+    if (result != ESP_OK) {
+        return false;
+    }
+    app->pairing_submitted = true;
+    app->ui_dirty = true;
+    return true;
+}
+
+static void service_pairing(app_t *app)
+{
+    if (!app->link.pairing_pending || app->pairing_submitted) {
+        return;
+    }
+    if (app->mode != APP_IDLE) {
+        // A new peer must not interrupt a local recording or replay. Reject it
+        // immediately so the phone can retry after the device returns to idle.
+        if (reply_to_pairing(app, false)) {
+            ++app->pairing_busy;
+            ESP_LOGI(TAG, "Pairing declined while audio is active");
+        }
+    } else if (now_ms() >= app->pairing_until) {
+        if (reply_to_pairing(app, false)) {
+            ++app->pairing_timeouts;
+            show_status(app, "配对超时，请重试");
+        }
+    }
+}
+
+static void service_link_setup_deadline(app_t *app)
+{
+    if (!app->link_restarting && !app->peer_ready && app->link_setup_until && now_ms() >= app->link_setup_until) {
+        ++app->setup_timeouts;
+        request_link_recovery(app, "连接准备超时，请重试");
+    }
 }
 
 static void service_control(app_t *app)
@@ -400,6 +516,7 @@ static void start_capture(app_t *app, bool is_local_test, uint8_t source)
     esp_err_t err = jz_board_capture_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Capture start failed: %s", esp_err_to_name(err));
+        ++app->audio_faults;
         show_status(app, "麦克风启动失败");
         return;
     }
@@ -825,6 +942,9 @@ static void complete_control(app_t *app, const control_completion_t *completion)
     }
     app->hello_pending = false;
     app->peer_ready = opcode == JZ_NOTIFY_HELLO;
+    if (app->peer_ready) {
+        app->link_setup_until = 0;
+    }
     if (app->mode == APP_IDLE && app->ui.page != JZ_UI_PAGE_SETTINGS) {
         show_status(app, app->peer_ready ? "已连接，准备就绪" : "手机协议版本不兼容");
     }
@@ -949,6 +1069,7 @@ static void on_touch(app_t *app, jz_ui_event_t touch)
         }
         app->ui.page = JZ_UI_PAGE_SETTINGS;
         show_status(app, "可独立测试麦克风和扬声器");
+        log_health(app, "settings");
         break;
     case JZ_UI_EVT_REPLAY:
         if (app->ui.page == JZ_UI_PAGE_CHAT && app->mode == APP_IDLE &&
@@ -956,6 +1077,28 @@ static void on_touch(app_t *app, jz_ui_event_t touch)
             start_playback(app, false);
         }
         break;
+    case JZ_UI_EVT_PAIR_ACCEPT:
+    case JZ_UI_EVT_PAIR_REJECT:
+        // Pairing choices are processed only with their displayed challenge.
+        break;
+    }
+}
+
+static void on_queued_touch(app_t *app, const touch_event_t *touch)
+{
+    if (touch->action == JZ_UI_EVT_PAIR_ACCEPT || touch->action == JZ_UI_EVT_PAIR_REJECT) {
+        if (!pairing_visible(app) || touch->pairing_generation != app->link.generation ||
+            touch->pairing_number != app->link.pairing_number || now_ms() >= app->pairing_until) {
+            return;
+        }
+        bool accepted = touch->action == JZ_UI_EVT_PAIR_ACCEPT;
+        if (reply_to_pairing(app, accepted)) {
+            show_status(app, accepted ? "正在验证配对" : "已拒绝配对");
+        }
+        return;
+    }
+    if (!pairing_visible(app)) {
+        on_touch(app, touch->action);
     }
 }
 
@@ -974,10 +1117,15 @@ static void on_ble_event(app_t *app, const ble_event_t *event)
 static void ui_callback(jz_ui_event_t touch, void *context)
 {
     app_t *app = context;
-    if (xQueueSend(app->touches, &touch, 0) == pdTRUE) {
+    const touch_event_t event = {
+        .action = touch,
+        .pairing_generation = app->displayed_pairing_generation,
+        .pairing_number = app->displayed_pairing_number,
+    };
+    if (xQueueSend(app->touches, &event, 0) == pdTRUE) {
         xTaskNotifyGive(app->task);
     } else {
-        ESP_LOGW(TAG, "Touch queue is full");
+        atomic_fetch_add_explicit(&app->touch_overruns, 1, memory_order_relaxed);
     }
 }
 
@@ -1015,6 +1163,9 @@ static bool ble_callback(const jz_ble_event_t *event, void *context)
             memcpy(message.value, event->data, event->len);
         }
         accepted = xQueueSend(app->ble_events, &message, 0) == pdTRUE;
+        if (!accepted) {
+            atomic_fetch_add_explicit(&app->ble_overruns, 1, memory_order_relaxed);
+        }
     }
     if (accepted) {
         xTaskNotifyGive(app->task);
@@ -1025,6 +1176,8 @@ static bool ble_callback(const jz_ble_event_t *event, void *context)
 static void service_events(app_t *app)
 {
     sync_link(app);
+    service_link_setup_deadline(app);
+    service_pairing(app);
     control_completion_t completion;
     if (xQueueReceive(app->control_completions, &completion, 0) == pdTRUE) {
         complete_control(app, &completion);
@@ -1035,9 +1188,9 @@ static void service_events(app_t *app)
         cancel(app, JZ_CANCEL_LINK, "音频传输失败，请重试");
     }
 
-    jz_ui_event_t touch;
+    touch_event_t touch;
     for (unsigned i = 0; i < TOUCH_QUEUE_DEPTH && xQueueReceive(app->touches, &touch, 0) == pdTRUE; ++i) {
-        on_touch(app, touch);
+        on_queued_touch(app, &touch);
     }
 
     int64_t now = now_ms();
@@ -1092,12 +1245,14 @@ static void init_queues(app_t *app)
 {
     static StaticQueue_t ble_storage, touch_storage, completion_storage, failure_storage;
     static uint8_t ble_bytes[BLE_QUEUE_DEPTH * sizeof(ble_event_t)];
-    static uint8_t touch_bytes[TOUCH_QUEUE_DEPTH * sizeof(jz_ui_event_t)];
+    static uint8_t touch_bytes[TOUCH_QUEUE_DEPTH * sizeof(touch_event_t)];
     static uint8_t completion_bytes[sizeof(control_completion_t)];
     static uint8_t failure_bytes[sizeof(audio_failure_t)];
     app->task = xTaskGetCurrentTaskHandle();
+    atomic_init(&app->touch_overruns, 0);
+    atomic_init(&app->ble_overruns, 0);
     app->ble_events = xQueueCreateStatic(BLE_QUEUE_DEPTH, sizeof(ble_event_t), ble_bytes, &ble_storage);
-    app->touches = xQueueCreateStatic(TOUCH_QUEUE_DEPTH, sizeof(jz_ui_event_t), touch_bytes, &touch_storage);
+    app->touches = xQueueCreateStatic(TOUCH_QUEUE_DEPTH, sizeof(touch_event_t), touch_bytes, &touch_storage);
     app->control_completions = xQueueCreateStatic(1, sizeof(control_completion_t), completion_bytes, &completion_storage);
     app->audio_failures = xQueueCreateStatic(1, sizeof(audio_failure_t), failure_bytes, &failure_storage);
 }
@@ -1144,7 +1299,7 @@ void app_main(void)
     display_active(&app);
     battery_update(&app);
     render(&app);
-    ESP_LOGI(TAG, "Dumpling Go board bring-up ready. Display, touch, audio and BLE can be checked.");
+    log_health(&app, "ready");
 
     while (true) {
         const bool audio_running = app.mode == APP_RECORD || app.mode == APP_PLAY || app.mode == APP_TONE;

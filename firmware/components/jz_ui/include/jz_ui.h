@@ -21,6 +21,8 @@ typedef enum {
     JZ_UI_EVT_REPLAY,
     JZ_UI_EVT_TEST_MIC,
     JZ_UI_EVT_TEST_TONE,
+    JZ_UI_EVT_PAIR_ACCEPT,
+    JZ_UI_EVT_PAIR_REJECT,
 } jz_ui_event_t;
 
 typedef enum {
@@ -53,6 +55,9 @@ typedef struct {
     const char *status;
     const char *original;
     const char *translated;
+    bool pairing_pending;
+    uint32_t pairing_number;
+    uint32_t pairing_token; /**< Opaque identifier supplied by the caller for this request. */
 } jz_ui_state_t;
 
 typedef void (*jz_ui_event_cb_t)(jz_ui_event_t event, void *ctx);
