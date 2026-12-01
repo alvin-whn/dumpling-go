@@ -12,6 +12,13 @@ enum {
 };
 
 enum {
+    JZ_HELLO_AUTOMATIC_SOURCE = 0x01,
+    JZ_SOURCE_MANDARIN = 0,
+    JZ_SOURCE_TARGET = 1,
+    JZ_SOURCE_AUTOMATIC = 2,
+};
+
+enum {
     JZ_CMD_HELLO = 0x01,
     JZ_CMD_UPLOAD_CREDIT = 0x02,
     JZ_CMD_RESULT_LENGTHS = 0x10,

@@ -30,6 +30,7 @@ static struct {
     unsigned pair_replies;
     bool pair_accepted;
     uint8_t control[JZ_WIRE_CONTROL_MAX];
+    size_t control_length;
     uint8_t audio[JZ_BLE_MAX_VALUE_LEN];
     size_t audio_length;
 } stub;
@@ -55,6 +56,7 @@ esp_err_t jz_ble_send_control(uint32_t generation, const void *data, size_t len)
         return stub.control_result;
     }
     ++stub.control_sends;
+    stub.control_length = len;
     memcpy(stub.control, data, len);
     return ESP_OK;
 }
@@ -280,6 +282,67 @@ static void test_handshake(void)
     assert(!app.peer_ready && app.control_pending == JZ_NOTIFY_HELLO);
     confirm(&app, 1, ESP_OK);
     assert(app.peer_ready && !app.hello_pending && app.control_deadline == 0);
+}
+
+static void test_automatic_source_negotiation(void)
+{
+    const uint8_t extended[] = { JZ_CMD_HELLO, JZ_WIRE_VERSION, JZ_HELLO_AUTOMATIC_SOURCE };
+    const uint8_t unsupported[] = { JZ_CMD_HELLO, JZ_WIRE_VERSION, 0x80 };
+    app_t app;
+    reset(&app);
+    receive_hello(&app, extended, sizeof(extended));
+    service_control(&app);
+    assert(app.hello_pending && app.hello_automatic_source && !app.peer_automatic_source);
+    assert(stub.control[0] == JZ_NOTIFY_HELLO && stub.control_length == JZ_WIRE_CONTROL_MAX);
+
+    stub.link.generation = 2;
+    sync_link(&app);
+    confirm(&app, 1, ESP_OK);
+    assert(!app.peer_ready && !app.peer_automatic_source && !app.hello_automatic_source);
+    receive_hello(&app, extended, sizeof(extended));
+    service_control(&app);
+    confirm(&app, 2, ESP_OK);
+    assert(automatic_source(&app));
+
+    on_touch(&app, JZ_UI_EVT_START);
+    on_touch(&app, JZ_UI_EVT_SPEAK_LOCAL);
+    assert(app.mode == APP_IDLE);
+    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO);
+    service_control(&app);
+    assert(app.mode == APP_RECORD && stub.control[0] == JZ_NOTIFY_BEGIN && stub.control[4] == JZ_SOURCE_AUTOMATIC);
+    confirm(&app, 2, ESP_OK);
+    cancel(&app, 0, "");
+
+    on_touch(&app, JZ_UI_EVT_TOGGLE_DIRECTION);
+    assert(!automatic_source(&app));
+    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO);
+    assert(app.mode == APP_IDLE);
+    on_touch(&app, JZ_UI_EVT_SPEAK_OTHER);
+    service_control(&app);
+    assert(stub.control[0] == JZ_NOTIFY_BEGIN && stub.control[4] == JZ_SOURCE_TARGET);
+    confirm(&app, 2, ESP_OK);
+    cancel(&app, 0, "");
+
+    // A legacy HELLO retires the feature on the same physical connection.
+    receive_hello(&app, hello, sizeof(hello));
+    service_control(&app);
+    confirm(&app, 2, ESP_OK);
+    assert(app.peer_ready && !app.peer_automatic_source && !app.manual_source_selected);
+    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO);
+    assert(app.mode == APP_IDLE && app.control_count == 0);
+
+    // Unknown options are rejected without leaving the negotiated mode active.
+    receive_hello(&app, extended, sizeof(extended));
+    service_control(&app);
+    confirm(&app, 2, ESP_OK);
+    receive_hello(&app, unsupported, sizeof(unsupported));
+    service_control(&app);
+    assert(stub.control[0] == JZ_NOTIFY_HELLO_REJECT);
+    confirm(&app, 2, ESP_OK);
+    assert(!app.peer_ready && !app.peer_automatic_source);
+
+    reset(&app);
+    assert(!app.peer_automatic_source && !app.hello_automatic_source && !app.manual_source_selected);
 }
 
 static void test_pairing_checks_displayed_challenge(void)
@@ -826,6 +889,7 @@ static void test_mixed_operation_soak(void)
 int main(void)
 {
     test_handshake();
+    test_automatic_source_negotiation();
     test_pairing_checks_displayed_challenge();
     test_pairing_timeout_and_redacted_health();
     test_unfinished_setup_releases_link();

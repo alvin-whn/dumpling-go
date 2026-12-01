@@ -215,7 +215,7 @@ static void repeat_cases(jz_ui_state_t *state)
     state->translated = "駅\xe6\x97" "です。";
     jz_ui_set_state(state);
     tick(4);
-    assert(visible("駅□です。") && visible("全文见 iPhone"));
+    assert(visible("駅□です。") && visible("全文见手机"));
     lv_obj_t *transcript = find_label(lv_screen_active(), "旅", true);
     assert(transcript);
     const char *rendered = lv_label_get_text(transcript);
@@ -237,6 +237,22 @@ static void repeat_cases(jz_ui_state_t *state)
     tick(4);
     assert(visible("中日对话") && !visible("蓝牙配对"));
     tap(308, 350, JZ_UI_EVT_SPEAK_OTHER);
+    state->supports_automatic_source = true;
+    state->automatic_source = true;
+    jz_ui_set_state(state);
+    tick(4);
+    assert(visible("开始说话") && visible("手动") && !visible("说中文"));
+    tap(233, 350, JZ_UI_EVT_SPEAK_AUTO);
+    tap(233, 414, JZ_UI_EVT_TOGGLE_DIRECTION);
+    state->automatic_source = false;
+    jz_ui_set_state(state);
+    tick(4);
+    assert(visible("自动") && visible("说中文") && !visible("开始说话"));
+    tap(308, 350, JZ_UI_EVT_SPEAK_OTHER);
+    state->supports_automatic_source = false;
+    jz_ui_set_state(state);
+    tick(4);
+    assert(!visible("自动") && visible("说中文"));
     puts("Bounded UTF-8 and repeated updates, pairing changes and page recovery passed");
 }
 
@@ -341,7 +357,7 @@ static void check_excerpt(const char *original)
     memcpy(prefix, original, sizeof(prefix) - 1);
     prefix[sizeof(prefix) - 1] = '\0';
     lv_obj_t *label = find_label(lv_screen_active(), prefix, true);
-    assert(label && visible("全文见 iPhone"));
+    assert(label && visible("全文见手机"));
     const char *value = lv_label_get_text(label);
     const char *ellipsis = strstr(value, "…");
     assert(ellipsis && strcmp(ellipsis, "…") == 0);

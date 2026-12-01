@@ -108,6 +108,9 @@ static struct {
     button_t mode[JZ_UI_LANG_COUNT];
     button_t local;
     button_t other;
+    button_t speak;
+    button_t direction;
+    button_t back;
     button_t stop;
     button_t replay;
     button_t mic_test;
@@ -115,6 +118,7 @@ static struct {
     jz_ui_page_t page;
     jz_ui_lang_t language;
     bool page_built;
+    bool direction_controls;
 } ui;
 
 static void set_text(lv_obj_t *label, const char *text)
@@ -341,11 +345,13 @@ static void build_chat(void)
     lv_obj_set_height(ui.status, 25);
     ui.original = caption(ui.page_root, "原文", 71, 119, 324, 69, false);
     ui.translated = caption(ui.page_root, "译文", 42, 195, 382, 101, true);
-    ui.full_text_hint = center_label(ui.page_root, "全文见 iPhone", &jz_font_ui, GOLD, 300, 304);
+    ui.full_text_hint = center_label(ui.page_root, "全文见手机", &jz_font_ui, GOLD, 300, 304);
     ui.local = button(ui.page_root, "说中文", JZ_UI_EVT_SPEAK_LOCAL, 74, 329, 154, 58, JADE, JADE_INK);
     ui.other = button(ui.page_root, "说英语", JZ_UI_EVT_SPEAK_OTHER, 238, 329, 154, 58, JADE_SURFACE, JADE_TEXT);
+    ui.speak = button(ui.page_root, "开始说话", JZ_UI_EVT_SPEAK_AUTO, 98, 329, 270, 58, JADE, JADE_INK);
     ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 98, 329, 270, 58, CORAL, CORAL_INK);
-    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 128, 396, 99, 46, CONTROL, INK);
+    ui.back = button(ui.page_root, "返回", JZ_UI_EVT_BACK, 128, 396, 99, 46, CONTROL, INK);
+    ui.direction = button(ui.page_root, "手动", JZ_UI_EVT_TOGGLE_DIRECTION, 200, 396, 66, 46, CONTROL, INK);
     ui.replay = button(ui.page_root, "重播", JZ_UI_EVT_REPLAY, 239, 396, 99, 46, CONTROL, INK);
 }
 
@@ -534,7 +540,10 @@ static const char *chat_status(const jz_ui_state_t *state)
     case JZ_UI_PHASE_PLAYING:
         return "正在播报";
     default:
-        return state->connected ? "请选择发言语言" : "请在 iPhone 连接挂件";
+        if (!state->connected) {
+            return "请在手机上连接挂件";
+        }
+        return state->automatic_source ? "点开始说话" : "请选择发言语言";
     }
 }
 
@@ -572,7 +581,7 @@ static bool build_pairing_page(void)
     lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
     add_frame(root);
     center_label(root, "蓝牙配对", &jz_font_heading, INK, 71, 280);
-    center_label(root, "请比对 iPhone 上的号码", &jz_font_ui, MUTED, 122, 316);
+    center_label(root, "请比对手机上的号码", &jz_font_ui, MUTED, 122, 316);
     panel(root, 89, 164, 288, 100, JADE_SURFACE, JADE_LINE, 25);
     ui.pairing.number = center_label(root, "", &jz_font_pairing, INK, 193, 272);
     lv_obj_set_style_text_letter_space(ui.pairing.number, 8, 0);
@@ -655,11 +664,23 @@ void jz_ui_set_state(const jz_ui_state_t *state)
         const bool translated_missing = render_preview(ui.translated, state->translated, "—");
         set_visible(ui.full_text_hint, original_missing || translated_missing);
         set_text(ui.other.label, languages[language].speak);
-        set_visible(ui.local.object, !recording);
-        set_visible(ui.other.object, !recording);
+        const bool direction_controls = state->supports_automatic_source;
+        const bool automatic = direction_controls && state->automatic_source;
+        set_text(ui.direction.label, automatic ? "手动" : "自动");
+        if (page_changed || ui.direction_controls != direction_controls) {
+            place(ui.back.object, 128, 396, direction_controls ? 66 : 99, 46);
+            place(ui.replay.object, direction_controls ? 272 : 239, 396, direction_controls ? 66 : 99, 46);
+            ui.direction_controls = direction_controls;
+        }
+        set_visible(ui.local.object, !automatic && !recording);
+        set_visible(ui.other.object, !automatic && !recording);
+        set_visible(ui.speak.object, automatic && !recording);
+        set_visible(ui.direction.object, direction_controls);
         set_visible(ui.stop.object, recording);
         set_enabled(ui.local.object, idle);
         set_enabled(ui.other.object, idle);
+        set_enabled(ui.speak.object, idle);
+        set_enabled(ui.direction.object, idle);
         set_enabled(ui.replay.object, idle && state->can_replay);
         break;
     }
