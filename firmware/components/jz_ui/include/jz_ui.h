@@ -23,6 +23,8 @@ typedef enum {
     JZ_UI_EVT_TEST_TONE,
     JZ_UI_EVT_PAIR_ACCEPT,
     JZ_UI_EVT_PAIR_REJECT,
+    JZ_UI_EVT_SPEAK_AUTO,
+    JZ_UI_EVT_TOGGLE_DIRECTION,
 } jz_ui_event_t;
 
 typedef enum {
@@ -50,6 +52,8 @@ typedef struct {
     jz_ui_lang_t language;
     jz_ui_phase_t phase;
     bool connected;
+    bool supports_automatic_source;
+    bool automatic_source;
     int8_t battery_percent; /**< -1 when unavailable */
     bool can_replay;
     const char *status;

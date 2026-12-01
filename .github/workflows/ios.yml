@@ -58,16 +58,16 @@ jobs:
           if-no-files-found: error
       - name: Capture light and dark simulator previews
         shell: bash
-        timeout-minutes: 4
+        timeout-minutes: 5
         continue-on-error: true
         run: |
-          xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
-          runtime=$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)
-          device=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))["devices"]; print(next(entry["udid"] for k in d if k.endswith(".iOS-" + sys.argv[2]) for entry in d[k] if entry["name"] == "iPhone 17" and entry["isAvailable"]))' "$RUNNER_TEMP/devices.json" "$runtime")
-          xcrun simctl boot "$device"
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)
+          runtime="com.apple.CoreSimulator.SimRuntime.iOS-$sdk"
+          device=$(xcrun simctl create 'Dumpling Go CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+          trap 'xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device" || true' EXIT
           app="$RUNNER_TEMP/simulator/Build/Products/Debug-iphonesimulator/DumplingGo.app"
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           xcrun simctl install "$device" "$app"
           output="$RUNNER_TEMP/previews"
           mkdir -p "$output"

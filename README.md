@@ -2,6 +2,12 @@
   <img src="assets/brand/jiaoziyou-mark.png" alt="饺子游主标。手绘繁体餃字、饺子褶边、金色挂绳和青玉圆章" width="208">
   <h1>饺子游 · Dumpling Go</h1>
   <p>用圆屏挂件说话、看译文和听播报的随身翻译器。</p>
+  <p>
+    <a href="https://github.com/alvin-whn/dumpling-go/releases/download/v0.1.0-dev.6/dumpling-go-175c-v0.1.0-dev.6.zip">下载固件</a> ·
+    <a href="https://github.com/alvin-whn/dumpling-go/releases/download/mobile-v0.1.0-beta.1/dumpling-go-android-v0.1.0-beta.1.apk">下载 Android APK</a> ·
+    <a href="#2-安装-iphone-app">iPhone 安装</a> ·
+    <a href="#下载与安装">详细教程</a>
+  </p>
 </div>
 
 ## 下载与安装
@@ -37,7 +43,7 @@
 **用 Xcode 安装到自己的 iPhone。**
 
 1. 在 Mac 安装 Xcode 26 或以上并完成首次启动。在 Xcode 的「Settings → Accounts」登录自己的 Apple 开发账户。
-2. 在 GitHub 仓库点「Code → Download ZIP」并解压，或运行 `git clone https://github.com/alvin-whn/dumpling-go.git`。打开 `ios/DumplingGo.xcodeproj`。
+2. 在 [手机端发布页](https://github.com/alvin-whn/dumpling-go/releases/tag/mobile-v0.1.0-beta.1) 下载 `Source code (zip)` 并解压。打开 `ios/DumplingGo.xcodeproj`。
 3. 选择 `DumplingGo` target 的「Signing & Capabilities」，启用自动签名并选择自己的 Team。项目默认 Bundle ID 为 `com.alvinedgecloud.dumplinggo`。使用个人 Team 测试时，如该标识无法注册，可以改成自己的唯一标识。
 4. 用 USB 将 iPhone 连接到 Mac，解锁手机并确认信任这台电脑。按系统提示启用开发者模式并重启手机。回到 Xcode，在顶部选择真实 iPhone 为运行目的地，按 `⌘R` 构建并安装。 [Apple 真机测试说明](https://developer.apple.com/documentation/xcode/running-your-app-in-simulator-or-on-a-device)
 5. 打开「饺子游」。在「翻译」页选英语、日语或韩语并点「准备语言包」。可先翻译一段输入文字。
