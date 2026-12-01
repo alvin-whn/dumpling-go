@@ -1,0 +1,86 @@
+name: iOS
+
+on:
+  push:
+    paths:
+      - ios/**
+      - .github/workflows/ios.yml
+  pull_request:
+    paths:
+      - ios/**
+      - .github/workflows/ios.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: iPhone SDK and Simulator
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Verify BLE and project structure
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ios-check"
+          "$RUNNER_TEMP/ios-check/bin/python" -m pip install openstep-parser==2.0.3 tree-sitter==0.27.0 tree-sitter-swift==0.7.4
+          "$RUNNER_TEMP/ios-check/bin/python" ios/tools/check_project.py
+          swiftc -swift-version 5 ios/DumplingGo/BLE/BLEWire.swift ios/DumplingGo/BLE/IMAADPCM.swift ios/Tests/BLEProtocolChecks.swift -o "$RUNNER_TEMP/dumpling-go-ble"
+          "$RUNNER_TEMP/dumpling-go-ble"
+          swiftc -swift-version 5 ios/DumplingGo/BLE/BLEWire.swift ios/DumplingGo/BLE/IMAADPCM.swift ios/DumplingGo/Services/SpeechDirection.swift ios/Tests/SpeechDirectionChecks.swift -o "$RUNNER_TEMP/dumpling-go-speech-direction"
+          "$RUNNER_TEMP/dumpling-go-speech-direction"
+      - name: Build for physical iPhones
+        run: |
+          xcodebuild -version
+          xcodebuild -project ios/DumplingGo.xcodeproj -scheme DumplingGo -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO build -quiet
+      - name: Build the iPhone Simulator package
+        run: |
+          xcodebuild -project ios/DumplingGo.xcodeproj -scheme DumplingGo -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/simulator" CODE_SIGNING_ALLOWED=NO build -quiet
+          app="$RUNNER_TEMP/simulator/Build/Products/Debug-iphonesimulator/DumplingGo.app"
+          output="$RUNNER_TEMP/delivery"
+          mkdir -p "$output"
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$output/dumpling-go-ios-simulator.zip"
+          cd "$output"
+          shasum -a 256 dumpling-go-ios-simulator.zip > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dumpling-go-ios-${{ github.sha }}
+          path: ${{ runner.temp }}/delivery/
+          if-no-files-found: error
+      - name: Capture light and dark simulator previews
+        shell: bash
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)
+          runtime="com.apple.CoreSimulator.SimRuntime.iOS-$sdk"
+          device=$(xcrun simctl create 'Dumpling Go CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+          trap 'xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device" || true' EXIT
+          app="$RUNNER_TEMP/simulator/Build/Products/Debug-iphonesimulator/DumplingGo.app"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          xcrun simctl install "$device" "$app"
+          output="$RUNNER_TEMP/previews"
+          mkdir -p "$output"
+          xcrun simctl ui "$device" appearance light
+          xcrun simctl launch "$device" com.alvinedgecloud.dumplinggo
+          sleep 3
+          xcrun simctl io "$device" screenshot "$output/ios-conversation-light.png"
+          xcrun simctl ui "$device" appearance dark
+          xcrun simctl launch --terminate-running-process "$device" com.alvinedgecloud.dumplinggo --device-preview
+          sleep 3
+          xcrun simctl io "$device" screenshot "$output/ios-device-dark.png"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dumpling-go-ios-previews-${{ github.sha }}
+          path: ${{ runner.temp }}/previews/
+          if-no-files-found: ignore
