@@ -1070,7 +1070,7 @@ static void on_touch(app_t *app, jz_ui_event_t touch)
             break;
         }
         app->ui.page = JZ_UI_PAGE_SETTINGS;
-        show_status(app, "可独立测试麦克风和扬声器");
+        show_status(app, "可离线使用");
         log_health(app, "settings");
         break;
     case JZ_UI_EVT_REPLAY:

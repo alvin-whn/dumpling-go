@@ -8,7 +8,9 @@ iPhone 发起蓝牙数字比对时，挂件显示六位配对号码，包括开�
 
 ## 圆屏文字覆盖
 
-界面字和正文使用从 Noto Sans CJK SC 2.004 生成的静态子集。正文含 7,768 个码位，覆盖基本拉丁及常用符号、GB 2312 一级汉字、JIS X 0208 第一级汉字、常用平片假名和 KS X 1001 的 2,350 个韩文音节。汉字使用简中版本的字形。非覆盖字显示为 `□`，超出可见行数的文字用省略号截尾，两种情况都会提示「全文见 iPhone」。生僻汉字、日韩扩展字符和 Emoji 的完整显示依赖 iPhone。
+菜单使用简体中文，护符沿用手绘繁体「餃」。界面字和正文使用 Noto Sans CJK SC 2.004 静态子集。正文含 7,769 个码位，覆盖基本拉丁及常用符号、GB 2312 一级汉字、JIS X 0208 第一级汉字、常用平片假名和 KS X 1001 的 2,350 个韩文音节。非覆盖字显示为 `□`，超出可见行数的文字用省略号截尾，两种情况都会提示「全文见 iPhone」。
+
+[中日预览](../../../docs/media/host-ui-preview-chat-sample-ja.png) · [中韩预览](../../../docs/media/host-ui-preview-chat-sample-ko.png) · [九屏预览](../../../docs/media/host-ui-preview-contact.png)
 
 ## 重新生成素材
 
@@ -20,7 +22,7 @@ npm install --prefix ./jz-font-tools lv_font_conv@1.5.3
 python firmware/components/jz_ui/tools/make_assets.py /path/to/NotoSansCJKsc-Regular.otf ./jz-font-tools/node_modules/lv_font_conv/lv_font_conv.js
 ```
 
-护符通过仓库的 [`assets/brand/jiaoziyou-mark.png`](../../../assets/brand/jiaoziyou-mark.png) 生成。`jz_producer-icon.png` 是已批准出品画面的 A 图标裁切，两项素材均按屏幕色彩格式转为 RGB565。品牌图稿及出品标识的权利由 ALVIN EDGE CLOUD 保留。字体衍生素材附 [SIL Open Font License 1.1](assets/OFL.txt)。
+护符使用 [`make_brand.py`](tools/make_brand.py) 中原创的路径图形生成。`jz_producer-icon.png` 是已批准出品画面的 A 图标裁切，两项素材均按屏幕色彩格式转为 RGB565。品牌图稿及出品标识的权利由 ALVIN EDGE CLOUD 保留。字体衍生素材附 [SIL Open Font License 1.1](assets/OFL.txt)。
 
 ## 宿主复测
 
