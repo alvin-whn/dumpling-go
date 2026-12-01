@@ -28,13 +28,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test host audio codec
+      - name: Test host firmware logic
         shell: bash
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Ifirmware/main \
             firmware/tests/test_adpcm.c firmware/main/jz_adpcm.c \
             -o /tmp/dumpling-go-adpcm-test
           /tmp/dumpling-go-adpcm-test
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -Ifirmware/tests \
+            -Ifirmware/components/jz_ble/include -Ifirmware/components/jz_board/include \
+            -Ifirmware/components/jz_ui/include firmware/tests/test_session.c \
+            firmware/main/jz_adpcm.c -lm -o /tmp/dumpling-go-session-test
+          /tmp/dumpling-go-session-test
 
       - name: Build and package firmware
         shell: bash

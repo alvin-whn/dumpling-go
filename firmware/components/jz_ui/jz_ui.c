@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #include "jz_ui.h"
 
 #include <stdio.h>
@@ -13,7 +14,9 @@ enum {
     DISPLAY_SIZE = 466,
     MARK_SIZE = 168,
     PRODUCER_SIZE = 88,
-    PREVIEW_CAPACITY = 512,
+    PREVIEW_BYTES = 512,
+    PRODUCER_DISPLAY_MS = 900,
+    MARK_DISPLAY_MS = 840,
     INK = 0xFFF2DF,
     MUTED = 0xA8AFBC,
     DEEP = 0x10141B,
@@ -74,7 +77,10 @@ static struct {
     jz_ui_event_cb_t on_event;
     void *event_context;
     lv_obj_t *app_screen;
-    lv_obj_t *boot_screen;
+    lv_obj_t *page_root;
+    lv_obj_t *splash;
+    lv_timer_t *splash_timer;
+    lv_obj_t *armed_button;
     lv_obj_t *connection;
     lv_obj_t *title;
     lv_obj_t *status;
@@ -89,6 +95,7 @@ static struct {
     button_t mic_test;
     button_t tone_test;
     jz_ui_page_t page;
+    jz_ui_lang_t language;
     bool page_built;
 } ui;
 
@@ -104,6 +111,9 @@ static void set_visible(lv_obj_t *object, bool visible)
     if (visible) {
         lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
     } else {
+        if (ui.armed_button == object) {
+            ui.armed_button = NULL;
+        }
         lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -113,6 +123,9 @@ static void set_enabled(lv_obj_t *object, bool enabled)
     if (enabled) {
         lv_obj_remove_state(object, LV_STATE_DISABLED);
     } else {
+        if (ui.armed_button == object) {
+            ui.armed_button = NULL;
+        }
         lv_obj_add_state(object, LV_STATE_DISABLED);
     }
 }
@@ -126,9 +139,19 @@ static void place(lv_obj_t *object, int x, int y, int width, int height)
 static void style_screen(lv_obj_t *screen)
 {
     lv_obj_remove_style_all(screen);
-    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+}
+
+static void wait_for_touch_release(void)
+{
+    lv_display_t *display = lv_obj_get_display(ui.app_screen);
+    for (lv_indev_t *input = lv_indev_get_next(NULL); input; input = lv_indev_get_next(input)) {
+        if (lv_indev_get_display(input) == display && lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED) {
+            lv_indev_wait_release(input);
+        }
+    }
 }
 
 static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int width, int height,
@@ -165,9 +188,48 @@ static lv_obj_t *center_label(lv_obj_t *parent, const char *text, const lv_font_
     return label(parent, text, font, color, LV_TEXT_ALIGN_CENTER, (DISPLAY_SIZE - width) / 2, y, width);
 }
 
-static void on_click(lv_event_t *event)
+static bool inside_button(lv_obj_t *object, lv_indev_t *input)
 {
-    if (ui.on_event) {
+    if (!input || lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER) {
+        return true;
+    }
+    lv_point_t point;
+    lv_area_t area;
+    lv_indev_get_point(input, &point);
+    lv_obj_get_coords(object, &area);
+    if (point.x < area.x1 || point.x > area.x2 || point.y < area.y1 || point.y > area.y2) {
+        return false;
+    }
+
+    const int32_t radius = lv_obj_get_style_radius(object, LV_PART_MAIN);
+    const int32_t x_margin = LV_MIN(point.x - area.x1, area.x2 - point.x);
+    const int32_t y_margin = LV_MIN(point.y - area.y1, area.y2 - point.y);
+    const int32_t dx = LV_MAX(0, radius - x_margin);
+    const int32_t dy = LV_MAX(0, radius - y_margin);
+    return dx * dx + dy * dy <= radius * radius;
+}
+
+static void on_button_event(lv_event_t *event)
+{
+    lv_obj_t *object = lv_event_get_target_obj(event);
+    const lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_PRESS_LOST) {
+        if (ui.armed_button == object) {
+            ui.armed_button = NULL;
+        }
+        return;
+    }
+
+    const bool available = !ui.splash && !lv_obj_has_state(object, LV_STATE_DISABLED) &&
+                           !lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN);
+    if (code == LV_EVENT_PRESSED) {
+        ui.armed_button = available && inside_button(object, lv_event_get_indev(event)) ? object : NULL;
+        return;
+    }
+
+    const bool armed = ui.armed_button == object;
+    ui.armed_button = NULL;
+    if (armed && available && ui.on_event && inside_button(object, lv_event_get_indev(event))) {
         const jz_ui_event_t action = (jz_ui_event_t)(uintptr_t)lv_event_get_user_data(event);
         ui.on_event(action, ui.event_context);
     }
@@ -176,9 +238,9 @@ static void on_click(lv_event_t *event)
 static button_t button(const char *text, jz_ui_event_t action, int x, int y,
                        int width, int height, uint32_t fill, uint32_t text_color)
 {
-    lv_obj_t *object = lv_button_create(ui.app_screen);
+    lv_obj_t *object = lv_button_create(ui.page_root);
     lv_obj_remove_style_all(object);
-    lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK);
     place(object, x, y, width, height);
     lv_obj_set_style_bg_color(object, lv_color_hex(fill), 0);
     lv_obj_set_style_bg_opa(object, LV_OPA_COVER, 0);
@@ -189,7 +251,9 @@ static button_t button(const char *text, jz_ui_event_t action, int x, int y,
     lv_obj_set_style_border_color(object, lv_color_hex(LINE), 0);
     lv_obj_set_style_border_width(object, 1, 0);
     lv_obj_set_style_radius(object, height / 2, 0);
-    lv_obj_add_event_cb(object, on_click, LV_EVENT_CLICKED, (void *)(uintptr_t)action);
+    lv_obj_add_event_cb(object, on_button_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(object, on_button_event, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(object, on_button_event, LV_EVENT_SHORT_CLICKED, (void *)(uintptr_t)action);
 
     lv_obj_t *text_label = lv_label_create(object);
     lv_obj_set_style_text_font(text_label, &jz_font_ui, 0);
@@ -213,9 +277,9 @@ static void add_frame(lv_obj_t *screen)
 
 static void build_home(void)
 {
-    add_mark(ui.app_screen, 66, 124);
-    center_label(ui.app_screen, "饺子游", &jz_font_heading, INK, 195, 240);
-    lv_obj_t *name = center_label(ui.app_screen, "DUMPLING GO", &jz_font_ui, AMBER, 235, 244);
+    add_mark(ui.page_root, 66, 124);
+    center_label(ui.page_root, "饺子游", &jz_font_heading, INK, 195, 240);
+    lv_obj_t *name = center_label(ui.page_root, "DUMPLING GO", &jz_font_ui, AMBER, 235, 244);
     lv_obj_set_style_text_letter_space(name, 3, 0);
     for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
         ui.mode[i] = button(languages[i].mode, languages[i].select_event,
@@ -233,19 +297,17 @@ static lv_obj_t *caption(lv_obj_t *parent, const char *heading, int x, int y,
     lv_obj_t *object = label(parent, "", &jz_font_body, INK, LV_TEXT_ALIGN_LEFT,
                               x + 14, y + 31, width - 28);
     lv_obj_set_height(object, height - 34);
-    lv_label_set_long_mode(object, LV_LABEL_LONG_MODE_DOTS);
     return object;
 }
 
 static void build_chat(void)
 {
-    ui.title = center_label(ui.app_screen, "", &jz_font_heading, INK, 58, 260);
-    ui.status = center_label(ui.app_screen, "", &jz_font_body, MUTED, 95, 284);
-    lv_label_set_long_mode(ui.status, LV_LABEL_LONG_MODE_DOTS);
+    ui.title = center_label(ui.page_root, "", &jz_font_heading, INK, 58, 260);
+    ui.status = center_label(ui.page_root, "", &jz_font_body, MUTED, 95, 284);
     lv_obj_set_height(ui.status, 30);
-    ui.original = caption(ui.app_screen, "原文", 74, 128, 318, 64, DEEP, MUTED);
-    ui.translated = caption(ui.app_screen, "译文", 64, 199, 338, 94, NAVY, BLUE);
-    ui.full_text_hint = center_label(ui.app_screen, "全文见 iPhone", &jz_font_ui, AMBER, 296, 304);
+    ui.original = caption(ui.page_root, "原文", 74, 128, 318, 64, DEEP, MUTED);
+    ui.translated = caption(ui.page_root, "译文", 64, 199, 338, 94, NAVY, BLUE);
+    ui.full_text_hint = center_label(ui.page_root, "全文见 iPhone", &jz_font_ui, AMBER, 296, 304);
     ui.local = button("说中文", JZ_UI_EVT_SPEAK_LOCAL, 76, 327, 152, 54, CINNABAR, INK);
     ui.other = button("说英语", JZ_UI_EVT_SPEAK_OTHER, 238, 327, 152, 54, NAVY, BLUE);
     ui.stop = button("结束录音", JZ_UI_EVT_STOP, 102, 327, 262, 54, CINNABAR, INK);
@@ -255,22 +317,22 @@ static void build_chat(void)
 
 static void build_settings(void)
 {
-    center_label(ui.app_screen, "设置与诊断", &jz_font_heading, INK, 67, 268);
-    ui.status = center_label(ui.app_screen, "", &jz_font_body, MUTED, 109, 318);
+    center_label(ui.page_root, "设置与诊断", &jz_font_heading, INK, 67, 268);
+    ui.status = center_label(ui.page_root, "", &jz_font_body, MUTED, 109, 318);
     lv_obj_set_height(ui.status, 30);
-    lv_label_set_long_mode(ui.status, LV_LABEL_LONG_MODE_DOTS);
     ui.mic_test = button("麦克风录播", JZ_UI_EVT_TEST_MIC, 101, 155, 264, 57, CINNABAR, INK);
     ui.stop = button("结束录音", JZ_UI_EVT_STOP, 101, 155, 264, 57, CINNABAR, INK);
     ui.tone_test = button("播放测试音", JZ_UI_EVT_TEST_TONE, 101, 227, 264, 57, NAVY, BLUE);
-    center_label(ui.app_screen, "录播和测试音可离线使用", &jz_font_ui, MUTED, 300, 318);
+    center_label(ui.page_root, "录播和测试音可离线使用", &jz_font_ui, MUTED, 300, 318);
     button("返回", JZ_UI_EVT_BACK, 158, 365, 150, 49, DEEP, INK);
 }
 
 static void build_page(jz_ui_page_t page)
 {
-    lv_obj_clean(ui.app_screen);
-    add_frame(ui.app_screen);
-    ui.connection = center_label(ui.app_screen, "", &jz_font_ui, MUTED, 30, 230);
+    ui.armed_button = NULL;
+    lv_obj_clean(ui.page_root);
+    add_frame(ui.page_root);
+    ui.connection = center_label(ui.page_root, "", &jz_font_ui, MUTED, 30, 230);
 
     switch (page) {
     case JZ_UI_PAGE_CHAT:
@@ -297,7 +359,10 @@ static void render_connection(const jz_ui_state_t *state)
         snprintf(status, sizeof(status), "%s  ·  电量未知", link);
     }
     set_text(ui.connection, status);
-    lv_obj_set_style_text_color(ui.connection, lv_color_hex(state->connected ? GREEN : MUTED), 0);
+    const lv_color_t color = lv_color_hex(state->connected ? GREEN : MUTED);
+    if (!lv_color_eq(lv_obj_get_style_text_color(ui.connection, LV_PART_MAIN), color)) {
+        lv_obj_set_style_text_color(ui.connection, color, 0);
+    }
 }
 
 static uint32_t utf8_codepoint(const char *text, size_t *size)
@@ -331,14 +396,57 @@ static uint32_t utf8_codepoint(const char *text, size_t *size)
         if ((input[i] & 0xC0) != 0x80) {
             return 0xFFFD;
         }
+        ++*size;
         codepoint = (codepoint << 6) | (input[i] & 0x3F);
     }
     if (codepoint < minimum || codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
         return 0xFFFD;
     }
 
-    *size = length;
     return codepoint;
+}
+
+static bool preview_fits(lv_obj_t *label, const char *text)
+{
+    const int32_t width = lv_obj_get_style_width(label, LV_PART_MAIN);
+    const int32_t height = lv_obj_get_style_height(label, LV_PART_MAIN);
+    const int32_t letter_space = lv_obj_get_style_text_letter_space(label, LV_PART_MAIN);
+    const int32_t line_space = lv_obj_get_style_text_line_space(label, LV_PART_MAIN);
+    lv_point_t extent;
+    lv_text_get_size(&extent, text, &jz_font_body, letter_space, line_space, width, LV_TEXT_FLAG_NONE);
+    return extent.x <= width && extent.y <= height;
+}
+
+static size_t codepoint_boundary(const char *text, size_t byte)
+{
+    while (byte && ((unsigned char)text[byte] & 0xC0) == 0x80) {
+        --byte;
+    }
+    return byte;
+}
+
+static void shorten_preview(lv_obj_t *label, char *text, size_t end)
+{
+    const char ellipsis[] = "…";
+    size_t earliest = 0;
+    size_t latest = end;
+    // Fit the ellipsis before LVGL measures the label so it never edits the stored UTF-8.
+    while (earliest < latest) {
+        const size_t byte = earliest + (latest - earliest + 1) / 2;
+        const size_t boundary = codepoint_boundary(text, byte);
+        char saved[sizeof(ellipsis)];
+        memcpy(saved, text + boundary, sizeof(saved));
+        memcpy(text + boundary, ellipsis, sizeof(ellipsis));
+        const bool fits = preview_fits(label, text);
+        memcpy(text + boundary, saved, sizeof(saved));
+
+        if (fits) {
+            earliest = byte;
+        } else {
+            latest = byte - 1;
+        }
+    }
+    memcpy(text + codepoint_boundary(text, earliest), ellipsis, sizeof(ellipsis));
 }
 
 static bool render_preview(lv_obj_t *object, const char *text, const char *empty)
@@ -348,31 +456,37 @@ static bool render_preview(lv_obj_t *object, const char *text, const char *empty
         return false;
     }
 
-    char preview[PREVIEW_CAPACITY];
+    char preview[PREVIEW_BYTES + sizeof("…")] = {0};
     size_t offset = 0;
-    bool incomplete = false;
-    while (*text != '\0' && offset + 5 < sizeof(preview)) {
+    bool missing_glyph = false;
+    while (*text != '\0') {
         size_t size;
         const uint32_t codepoint = utf8_codepoint(text, &size);
         lv_font_glyph_dsc_t glyph;
+        const char *display = text;
+        size_t display_bytes = size;
         if (codepoint == '\n' || codepoint == '\r' || codepoint == '\t') {
-            preview[offset++] = ' ';
-        } else if (lv_font_get_glyph_dsc(&jz_font_body, &glyph, codepoint, 0) && !glyph.is_placeholder) {
-            memcpy(preview + offset, text, size);
-            offset += size;
-        } else {
-            memcpy(preview + offset, "□", sizeof("□") - 1);
-            offset += sizeof("□") - 1;
-            incomplete = true;
+            display = " ";
+            display_bytes = 1;
+        } else if (codepoint == 0xFFFD || !lv_font_get_glyph_dsc(&jz_font_body, &glyph, codepoint, 0) ||
+                   glyph.is_placeholder) {
+            display = "□";
+            display_bytes = sizeof("□") - 1;
+            missing_glyph = true;
         }
+        if (display_bytes > PREVIEW_BYTES - offset) {
+            break;
+        }
+        memcpy(preview + offset, display, display_bytes);
+        offset += display_bytes;
         text += size;
     }
-    preview[offset] = '\0';
+    const bool truncated = *text != '\0' || !preview_fits(object, preview);
+    if (truncated) {
+        shorten_preview(object, preview, offset);
+    }
     set_text(object, preview);
-    lv_point_t extent;
-    lv_text_get_size(&extent, preview, &jz_font_body, 0, 0,
-                     lv_obj_get_style_width(object, LV_PART_MAIN), LV_TEXT_FLAG_NONE);
-    return incomplete || *text != '\0' || extent.y > lv_obj_get_style_height(object, LV_PART_MAIN);
+    return missing_glyph || truncated;
 }
 
 static const char *chat_status(const jz_ui_state_t *state)
@@ -394,17 +508,21 @@ static const char *chat_status(const jz_ui_state_t *state)
 
 void jz_ui_set_state(const jz_ui_state_t *state)
 {
-    if (state == NULL || ui.app_screen == NULL) {
+    if (state == NULL || ui.page_root == NULL) {
         return;
     }
-    if (!ui.page_built || ui.page != state->page) {
-        build_page(state->page);
+    const jz_ui_page_t page = state->page == JZ_UI_PAGE_CHAT || state->page == JZ_UI_PAGE_SETTINGS
+                                  ? state->page : JZ_UI_PAGE_HOME;
+    const bool page_changed = !ui.page_built || ui.page != page;
+    if (page_changed) {
+        wait_for_touch_release();
+        build_page(page);
     }
     render_connection(state);
 
-    const unsigned language = (unsigned)state->language < JZ_UI_LANG_COUNT ? state->language : JZ_UI_LANG_EN;
+    const jz_ui_lang_t language = (unsigned)state->language < JZ_UI_LANG_COUNT ? state->language : JZ_UI_LANG_EN;
     const bool recording = state->phase == JZ_UI_PHASE_RECORDING;
-    const bool idle = state->phase == JZ_UI_PHASE_IDLE;
+    const bool idle = !recording && state->phase != JZ_UI_PHASE_PROCESSING && state->phase != JZ_UI_PHASE_PLAYING;
     switch (ui.page) {
     case JZ_UI_PAGE_CHAT: {
         set_text(ui.title, languages[language].chat_title);
@@ -429,65 +547,126 @@ void jz_ui_set_state(const jz_ui_state_t *state)
         set_enabled(ui.tone_test.object, idle);
         break;
     default:
-        for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
-            const bool selected = i == language;
-            lv_obj_t *mode = ui.mode[i].object;
-            lv_obj_set_style_bg_color(mode, lv_color_hex(selected ? NAVY : DEEP), 0);
-            lv_obj_set_style_border_color(mode, lv_color_hex(selected ? BLUE : LINE), 0);
-            lv_obj_set_style_text_color(mode, lv_color_hex(selected ? BLUE : INK), 0);
+        if (page_changed || ui.language != language) {
+            for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
+                const bool selected = i == (unsigned)language;
+                lv_obj_t *mode = ui.mode[i].object;
+                lv_obj_set_style_bg_color(mode, lv_color_hex(selected ? NAVY : DEEP), 0);
+                lv_obj_set_style_border_color(mode, lv_color_hex(selected ? BLUE : LINE), 0);
+                lv_obj_set_style_text_color(mode, lv_color_hex(selected ? BLUE : INK), 0);
+            }
         }
         break;
     }
+    ui.language = language;
 }
 
-static void finish_boot(lv_timer_t *timer)
+static void stop_splash_timer(void)
+{
+    if (ui.splash_timer) {
+        lv_timer_delete(ui.splash_timer);
+        ui.splash_timer = NULL;
+    }
+}
+
+static void finish_boot(void)
+{
+    stop_splash_timer();
+    wait_for_touch_release();
+    lv_obj_t *splash = ui.splash;
+    ui.splash = NULL;
+    set_visible(ui.page_root, true);
+    lv_obj_delete(splash);
+}
+
+static void boot_timer_finished(lv_timer_t *timer)
 {
     (void)timer;
-    lv_screen_load_anim(ui.app_screen, LV_SCREEN_LOAD_ANIM_FADE_IN, 230, 0, true);
-    ui.boot_screen = NULL;
+    finish_boot();
+}
+
+static void boot_skipped(lv_event_t *event)
+{
+    (void)event;
+    finish_boot();
+}
+
+static void app_screen_deleted(lv_event_t *event)
+{
+    (void)event;
+    stop_splash_timer();
+    memset(&ui, 0, sizeof(ui));
 }
 
 static void show_boot_mark(lv_timer_t *timer)
 {
-    (void)timer;
-    lv_obj_clean(ui.boot_screen);
-    add_frame(ui.boot_screen);
-    add_mark(ui.boot_screen, 109, MARK_SIZE);
-    lv_obj_t *title = center_label(ui.boot_screen, "饺子游", &jz_font_heading, INK, 298, 230);
+    lv_obj_clean(ui.splash);
+    add_frame(ui.splash);
+    add_mark(ui.splash, 109, MARK_SIZE);
+    lv_obj_t *title = center_label(ui.splash, "饺子游", &jz_font_heading, INK, 298, 230);
     lv_obj_fade_in(title, 230, 0);
-    lv_obj_t *subtitle = center_label(ui.boot_screen, "DUMPLING GO", &jz_font_ui, AMBER, 340, 240);
+    lv_obj_t *subtitle = center_label(ui.splash, "DUMPLING GO", &jz_font_ui, AMBER, 340, 240);
     lv_obj_set_style_text_letter_space(subtitle, 3, 0);
     lv_obj_fade_in(subtitle, 230, 60);
-    lv_timer_t *next = lv_timer_create(finish_boot, 840, NULL);
-    lv_timer_set_repeat_count(next, 1);
+    lv_timer_set_cb(timer, boot_timer_finished);
+    lv_timer_set_period(timer, MARK_DISPLAY_MS);
+    lv_timer_reset(timer);
+}
+
+static void show_producer(void)
+{
+    lv_obj_t *emblem = lv_image_create(ui.splash);
+    lv_image_set_src(emblem, &jz_producer_image);
+    lv_obj_align(emblem, LV_ALIGN_TOP_MID, 0, 120);
+    lv_obj_fade_in(emblem, 230, 0);
+    lv_obj_t *producer = center_label(ui.splash, "ALVIN EDGE CLOUD", &jz_font_heading, INK, 216, 366);
+    lv_obj_set_style_text_letter_space(producer, 2, 0);
+    lv_obj_fade_in(producer, 230, 0);
+    lv_obj_t *credit = center_label(ui.splash, "出品", &jz_font_ui, MUTED, 266, 188);
+    lv_obj_fade_in(credit, 200, 60);
+    lv_obj_t *copyright = center_label(ui.splash, "Copyright © 2026 ALVIN EDGE CLOUD.",
+                                       &jz_font_ui, MUTED, 311, 342);
+    lv_obj_fade_in(copyright, 200, 90);
+    lv_obj_t *rights = center_label(ui.splash, "All Rights Reserved.", &jz_font_ui, MUTED, 336, 264);
+    lv_obj_fade_in(rights, 200, 90);
 }
 
 void jz_ui_init(jz_ui_event_cb_t cb, void *ctx)
 {
     ui.on_event = cb;
     ui.event_context = ctx;
+    if (ui.app_screen || lv_display_get_default() == NULL) {
+        return;
+    }
+
     ui.app_screen = lv_obj_create(NULL);
+    if (!ui.app_screen) {
+        return;
+    }
+    lv_obj_add_event_cb(ui.app_screen, app_screen_deleted, LV_EVENT_DELETE, NULL);
     style_screen(ui.app_screen);
+    ui.page_root = lv_obj_create(ui.app_screen);
+    if (!ui.page_root) {
+        lv_obj_delete(ui.app_screen);
+        return;
+    }
+    style_screen(ui.page_root);
+    lv_obj_set_size(ui.page_root, LV_PCT(100), LV_PCT(100));
     const jz_ui_state_t initial = {.battery_percent = -1};
     jz_ui_set_state(&initial);
 
-    ui.boot_screen = lv_screen_active();
-    style_screen(ui.boot_screen);
-    lv_obj_t *emblem = lv_image_create(ui.boot_screen);
-    lv_image_set_src(emblem, &jz_producer_image);
-    lv_obj_align(emblem, LV_ALIGN_TOP_MID, 0, 120);
-    lv_obj_fade_in(emblem, 230, 0);
-    lv_obj_t *producer = center_label(ui.boot_screen, "ALVIN EDGE CLOUD", &jz_font_heading, INK, 216, 366);
-    lv_obj_set_style_text_letter_space(producer, 2, 0);
-    lv_obj_fade_in(producer, 230, 0);
-    lv_obj_t *credit = center_label(ui.boot_screen, "出品", &jz_font_ui, MUTED, 266, 188);
-    lv_obj_fade_in(credit, 200, 60);
-    lv_obj_t *copyright = center_label(ui.boot_screen, "Copyright © 2026 ALVIN EDGE CLOUD.",
-                                       &jz_font_ui, MUTED, 311, 342);
-    lv_obj_fade_in(copyright, 200, 90);
-    lv_obj_t *rights = center_label(ui.boot_screen, "All Rights Reserved.", &jz_font_ui, MUTED, 336, 264);
-    lv_obj_fade_in(rights, 200, 90);
-
-    lv_timer_t *next = lv_timer_create(show_boot_mark, 900, NULL);
-    lv_timer_set_repeat_count(next, 1);
+    ui.splash = lv_obj_create(ui.app_screen);
+    if (ui.splash) {
+        style_screen(ui.splash);
+        lv_obj_set_size(ui.splash, LV_PCT(100), LV_PCT(100));
+        lv_obj_add_flag(ui.splash, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(ui.splash, boot_skipped, LV_EVENT_SHORT_CLICKED, NULL);
+        set_visible(ui.page_root, false);
+        show_producer();
+        ui.splash_timer = lv_timer_create(show_boot_mark, PRODUCER_DISPLAY_MS, NULL);
+        if (!ui.splash_timer) {
+            finish_boot();
+        }
+    }
+    lv_screen_load(ui.app_screen);
 }
