@@ -108,6 +108,9 @@ typedef struct {
     bool ble_enabled;
     bool peer_ready;
     bool hello_pending;
+    bool hello_automatic_source;
+    bool peer_automatic_source;
+    bool manual_source_selected;
     bool link_restarting;
     bool dimmed;
     bool pairing_submitted;
@@ -218,6 +221,8 @@ static void render(app_t *app)
         break;
     }
     app->ui.connected = app->peer_ready;
+    app->ui.supports_automatic_source = app->peer_ready && app->peer_automatic_source;
+    app->ui.automatic_source = app->ui.supports_automatic_source && !app->manual_source_selected;
     app->ui.can_replay = app->mode == APP_IDLE && app->replay > 0 && app->replay_is_translation;
     app->ui.original = app->text_ready ? app->transcript[0].value : NULL;
     app->ui.translated = app->text_ready ? app->transcript[1].value : NULL;
@@ -259,6 +264,7 @@ static void clear_controls(app_t *app)
     app->control_pending = 0;
     app->control_deadline = 0;
     app->hello_pending = false;
+    app->hello_automatic_source = false;
 }
 
 static bool link_usable(const jz_ble_link_t *link)
@@ -277,9 +283,19 @@ static const char *connection_status(const app_t *app, const char *ready)
         return "蓝牙连接异常，请重连";
     }
     if (app->hello_pending) {
-        return "正在连接 iPhone";
+        return "正在连接手机";
     }
-    return app->peer_ready ? ready : "等待 iPhone 连接";
+    return app->peer_ready ? ready : "等待手机连接";
+}
+
+static bool automatic_source(const app_t *app)
+{
+    return app->peer_ready && app->peer_automatic_source && !app->manual_source_selected;
+}
+
+static const char *chat_ready_status(const app_t *app)
+{
+    return automatic_source(app) ? "点开始说话" : "选择说话方向";
 }
 
 static bool put_control(app_t *app, const uint8_t *value, size_t length)
@@ -365,6 +381,8 @@ static void cancel(app_t *app, uint8_t reason, const char *status)
 static void session_lost(app_t *app, const char *status)
 {
     app->peer_ready = false;
+    app->peer_automatic_source = false;
+    app->manual_source_selected = false;
     clear_controls(app);
     if (app->turn != 0) {
         cancel(app, 0, status);
@@ -403,7 +421,7 @@ static void sync_link(app_t *app)
         if (generation_changed || !link.connected) {
             app->link_restarting = false;
         }
-        const char *status = "等待 iPhone 连接";
+        const char *status = "等待手机连接";
         if (app->turn != 0) {
             status = app->text_ready ? "连接已断开，译文仍可查看" : "连接已断开，本句已取消";
         }
@@ -508,7 +526,11 @@ static void start_capture(app_t *app, bool is_local_test, uint8_t source)
         return;
     }
     if (!is_local_test && !app->peer_ready) {
-        show_status(app, connection_status(app, "选择说话方向"));
+        show_status(app, connection_status(app, chat_ready_status(app)));
+        return;
+    }
+    if (!is_local_test && (source > JZ_SOURCE_AUTOMATIC ||
+                           (source == JZ_SOURCE_AUTOMATIC && !automatic_source(app)))) {
         return;
     }
     if (app->audio == NULL) {
@@ -904,7 +926,7 @@ static void receive_audio(app_t *app, const uint8_t *value, size_t size)
 
 static void receive_hello(app_t *app, const uint8_t *value, size_t size)
 {
-    if (!link_usable(&app->link) || size != 2 || app->turn != 0 || app->hello_pending ||
+    if (!link_usable(&app->link) || (size != 2 && size != 3) || app->turn != 0 || app->hello_pending ||
         app->link_restarting) {
         return;
     }
@@ -914,15 +936,17 @@ static void receive_hello(app_t *app, const uint8_t *value, size_t size)
     jz_wire_put_u16(ack + 5, JZ_BOARD_AUDIO_SAMPLE_RATE);
     jz_wire_put_u16(ack + 7, JZ_AUDIO_FRAME_SAMPLES);
     const uint8_t reject[] = { JZ_NOTIFY_HELLO_REJECT, JZ_WIRE_VERSION };
-    const bool compatible = value[1] == JZ_WIRE_VERSION;
+    const uint8_t options = size == 3 ? value[2] : 0;
+    const bool compatible = value[1] == JZ_WIRE_VERSION && (options & ~JZ_HELLO_AUTOMATIC_SOURCE) == 0;
     if (!put_control(app, compatible ? ack : reject, compatible ? sizeof(ack) : sizeof(reject))) {
         reconnect_after_control_failure(app, ESP_ERR_NO_MEM);
         return;
     }
     app->peer_ready = false;
     app->hello_pending = true;
+    app->hello_automatic_source = compatible && (options & JZ_HELLO_AUTOMATIC_SOURCE) != 0;
     if (app->mode == APP_IDLE && app->ui.page != JZ_UI_PAGE_SETTINGS) {
-        show_status(app, "正在连接 iPhone");
+        show_status(app, "正在连接手机");
     }
     app->ui_dirty = true;
 }
@@ -944,11 +968,17 @@ static void complete_control(app_t *app, const control_completion_t *completion)
     }
     app->hello_pending = false;
     app->peer_ready = opcode == JZ_NOTIFY_HELLO;
+    app->peer_automatic_source = app->peer_ready && app->hello_automatic_source;
+    app->hello_automatic_source = false;
+    if (!app->peer_automatic_source) {
+        app->manual_source_selected = false;
+    }
     if (app->peer_ready) {
         app->link_setup_until = 0;
     }
     if (app->mode == APP_IDLE && app->ui.page != JZ_UI_PAGE_SETTINGS) {
-        show_status(app, app->peer_ready ? "已连接，准备就绪" : "手机协议版本不兼容");
+        const char *ready = app->ui.page == JZ_UI_PAGE_CHAT ? chat_ready_status(app) : "已连接，准备就绪";
+        show_status(app, app->peer_ready ? ready : "手机协议版本不兼容");
     }
     app->ui_dirty = true;
 }
@@ -1030,12 +1060,24 @@ static void on_touch(app_t *app, jz_ui_event_t touch)
             break;
         }
         app->ui.page = JZ_UI_PAGE_CHAT;
-        show_status(app, connection_status(app, "选择说话方向"));
+        show_status(app, connection_status(app, chat_ready_status(app)));
         break;
     case JZ_UI_EVT_SPEAK_LOCAL:
     case JZ_UI_EVT_SPEAK_OTHER:
-        if (app->ui.page == JZ_UI_PAGE_CHAT) {
-            start_capture(app, false, touch == JZ_UI_EVT_SPEAK_OTHER ? 1 : 0);
+        if (app->ui.page == JZ_UI_PAGE_CHAT && !automatic_source(app)) {
+            start_capture(app, false, touch == JZ_UI_EVT_SPEAK_OTHER ? JZ_SOURCE_TARGET : JZ_SOURCE_MANDARIN);
+        }
+        break;
+    case JZ_UI_EVT_SPEAK_AUTO:
+        if (app->ui.page == JZ_UI_PAGE_CHAT && automatic_source(app)) {
+            start_capture(app, false, JZ_SOURCE_AUTOMATIC);
+        }
+        break;
+    case JZ_UI_EVT_TOGGLE_DIRECTION:
+        if (app->ui.page == JZ_UI_PAGE_CHAT && app->mode == APP_IDLE && app->peer_ready &&
+            app->peer_automatic_source) {
+            app->manual_source_selected = !app->manual_source_selected;
+            show_status(app, chat_ready_status(app));
         }
         break;
     case JZ_UI_EVT_TEST_MIC:
@@ -1283,7 +1325,7 @@ static bool initialize_app(app_t *app)
     }
     init_queues(app);
     app->ui.battery_percent = -1;
-    show_status(app, "等待 iPhone 连接");
+    show_status(app, "等待手机连接");
     // Pairing callbacks require a live main task and a working display.
     if (!start_ui(app)) {
         return false;
