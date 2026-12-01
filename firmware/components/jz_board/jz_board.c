@@ -1,10 +1,14 @@
 #include "jz_board.h"
 
+#include <string.h>
+
 #include "bsp/esp32_s3_touch_amoled_1_75c.h"
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "esp_check.h"
 #include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -23,14 +27,17 @@ enum {
     AUDIO_CAPTURE_GAIN_DB = 24,
     // BSP uses six 240-frame DMA buffers at 16 kHz (90 ms of queued audio).
     AUDIO_DRAIN_MS = 100,
+    AUDIO_PROBE_TIMEOUT_MS = 50,
     DISPLAY_LOCK_TIMEOUT_MS = 1000,
     AXP2101_ADDRESS = 0x34,
     AXP2101_STATUS1 = 0x00,
     AXP2101_STATUS2 = 0x01,
+    AXP2101_CHIP_ID_REG = 0x03,
+    AXP2101_CHIP_ID = 0x4A,
     AXP2101_BATTERY_PERCENT = 0xA4,
     AXP2101_BATTERY_PRESENT = 1 << 3,
-    AXP2101_CHARGE_STATE_SHIFT = 5,
-    AXP2101_CHARGING = 1,
+    AXP2101_CURRENT_DIRECTION_MASK = 3 << 5,
+    AXP2101_CHARGING = 1 << 5,
     AXP2101_TIMEOUT_MS = 50,
 };
 
@@ -40,22 +47,39 @@ typedef enum {
     AUDIO_PLAYING,
 } audio_mode_t;
 
+typedef struct {
+    uint8_t address;
+    esp_codec_dev_handle_t (*create)(void);
+    esp_codec_dev_handle_t handle;
+    bool attempted;
+} audio_codec_t;
+
 static const char *TAG = "jz_board";
-static bool board_ready;
+static esp_err_t board_init_result = ESP_ERR_NOT_FINISHED;
 static i2c_master_dev_handle_t battery_device;
+static bool battery_id_verified;
 static esp_err_t i2s_init_result = ESP_ERR_NOT_FINISHED;
-static esp_codec_dev_handle_t microphone;
-static esp_codec_dev_handle_t speaker;
+static audio_codec_t microphone = {
+    .address = ES7210_CODEC_DEFAULT_ADDR >> 1,
+    .create = bsp_audio_codec_microphone_init,
+};
+static audio_codec_t speaker = {
+    .address = ES8311_CODEC_DEFAULT_ADDR >> 1,
+    .create = bsp_audio_codec_speaker_init,
+};
 static audio_mode_t audio_mode;
 static uint8_t speaker_volume = AUDIO_DEFAULT_VOLUME;
 static bool playback_pending;
+static TickType_t playback_last_write;
 
 esp_err_t jz_board_init(void)
 {
-    if (board_ready) {
-        return ESP_OK;
+    if (board_init_result != ESP_ERR_NOT_FINISHED) {
+        return board_init_result;
     }
 
+    // The BSP can leave the display adapter initialized after a partial start.
+    board_init_result = ESP_FAIL;
     // Use the C BSP's default CST9217 orientation and display adapter.
     if (bsp_display_start() == NULL) {
         ESP_LOGE(TAG, "Failed to start display and touch");
@@ -71,13 +95,13 @@ esp_err_t jz_board_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Battery telemetry unavailable: %s", esp_err_to_name(err));
     }
-    board_ready = true;
+    board_init_result = ESP_OK;
     return ESP_OK;
 }
 
 bool jz_board_display_lock(uint32_t timeout_ms)
 {
-    return board_ready && bsp_display_lock(timeout_ms) == ESP_OK;
+    return board_init_result == ESP_OK && bsp_display_lock(timeout_ms) == ESP_OK;
 }
 
 void jz_board_display_unlock(void)
@@ -90,7 +114,7 @@ esp_err_t jz_board_display_set_brightness(uint8_t percent)
     if (percent > 100) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!board_ready) {
+    if (board_init_result != ESP_OK) {
         return ESP_ERR_INVALID_STATE;
     }
     if (!jz_board_display_lock(DISPLAY_LOCK_TIMEOUT_MS)) {
@@ -122,6 +146,30 @@ static esp_err_t audio_i2s_init(void)
     return i2s_init_result;
 }
 
+static esp_err_t ensure_audio_codec(audio_codec_t *codec)
+{
+    if (codec->attempted && codec->handle == NULL) {
+        return ESP_FAIL;
+    }
+
+    // Probe before any initialization writes. A transient NACK can be retried
+    // without opening a codec or leaving partially allocated BSP resources.
+    ESP_RETURN_ON_ERROR(i2c_master_probe(bsp_i2c_get_handle(), codec->address,
+                                        AUDIO_PROBE_TIMEOUT_MS),
+                        TAG, "No response from audio codec at 0x%02x", codec->address);
+    if (codec->handle != NULL) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_ERROR(audio_i2s_init(), TAG, "Cannot initialize I2S");
+    codec->attempted = true;
+    codec->handle = codec->create();
+    if (codec->handle == NULL) {
+        ESP_LOGE(TAG, "Audio codec at 0x%02x could not initialize; restart required", codec->address);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 static esp_err_t open_audio_codec(esp_codec_dev_handle_t codec)
 {
     // Match the C board's factory spectrum analyzer and playback examples.
@@ -142,20 +190,14 @@ esp_err_t jz_board_capture_start(void)
     if (audio_mode == AUDIO_CAPTURING) {
         return ESP_OK;
     }
-    if (!board_ready || audio_mode != AUDIO_IDLE) {
+    if (board_init_result != ESP_OK || audio_mode != AUDIO_IDLE) {
         return ESP_ERR_INVALID_STATE;
     }
-    ESP_RETURN_ON_ERROR(audio_i2s_init(), TAG, "Cannot start capture");
-    if (microphone == NULL) {
-        microphone = bsp_audio_codec_microphone_init();
-        if (microphone == NULL) {
-            return ESP_FAIL;
-        }
-    }
-    ESP_RETURN_ON_ERROR(open_audio_codec(microphone), TAG, "ES7210 open failed");
-    esp_err_t err = esp_codec_dev_set_in_gain(microphone, AUDIO_CAPTURE_GAIN_DB);
+    ESP_RETURN_ON_ERROR(ensure_audio_codec(&microphone), TAG, "Cannot start capture");
+    ESP_RETURN_ON_ERROR(open_audio_codec(microphone.handle), TAG, "ES7210 open failed");
+    esp_err_t err = esp_codec_dev_set_in_gain(microphone.handle, AUDIO_CAPTURE_GAIN_DB);
     if (err != ESP_OK) {
-        esp_codec_dev_close(microphone);
+        esp_codec_dev_close(microphone.handle);
         return err;
     }
     audio_mode = AUDIO_CAPTURING;
@@ -177,7 +219,10 @@ esp_err_t jz_board_capture_read(int16_t *samples, size_t sample_count)
             count = AUDIO_BLOCK_SAMPLES;
         }
         int bytes = (int)(count * AUDIO_CHANNELS * sizeof(int16_t));
-        ESP_RETURN_ON_ERROR(esp_codec_dev_read(microphone, stereo, bytes), TAG, "ES7210 read failed");
+        // The codec wrapper does not expose the number of bytes actually read.
+        memset(stereo, 0, (size_t)bytes);
+        ESP_RETURN_ON_ERROR(esp_codec_dev_read(microphone.handle, stereo, bytes),
+                            TAG, "ES7210 read failed");
         for (size_t i = 0; i < count; i++) {
             int32_t left = stereo[AUDIO_CHANNELS * i];
             int32_t right = stereo[AUDIO_CHANNELS * i + 1];
@@ -193,9 +238,19 @@ esp_err_t jz_board_capture_stop(void)
     if (audio_mode != AUDIO_CAPTURING) {
         return ESP_OK;
     }
-    ESP_RETURN_ON_ERROR(esp_codec_dev_close(microphone), TAG, "ES7210 close failed");
+    esp_err_t err = esp_codec_dev_close(microphone.handle);
     audio_mode = AUDIO_IDLE;
-    return ESP_OK;
+    return err;
+}
+
+static esp_err_t apply_speaker_volume(uint8_t percent)
+{
+    if (percent > 0) {
+        ESP_RETURN_ON_ERROR(esp_codec_dev_set_out_vol(speaker.handle, percent), TAG, "ES8311 volume failed");
+    }
+    // Codec 1.5.11's minimum volume is attenuation, so use the active-high amp
+    // enable from the 1.75C BSP for actual silence at zero.
+    return gpio_set_level(BSP_POWER_AMP_IO, percent > 0);
 }
 
 esp_err_t jz_board_playback_start(void)
@@ -203,23 +258,21 @@ esp_err_t jz_board_playback_start(void)
     if (audio_mode == AUDIO_PLAYING) {
         return ESP_OK;
     }
-    if (!board_ready || audio_mode != AUDIO_IDLE) {
+    if (board_init_result != ESP_OK || audio_mode != AUDIO_IDLE) {
         return ESP_ERR_INVALID_STATE;
     }
-    ESP_RETURN_ON_ERROR(audio_i2s_init(), TAG, "Cannot start playback");
-    if (speaker == NULL) {
-        speaker = bsp_audio_codec_speaker_init();
-        if (speaker == NULL) {
-            return ESP_FAIL;
-        }
-    }
-    ESP_RETURN_ON_ERROR(open_audio_codec(speaker), TAG, "ES8311 open failed");
-    esp_err_t err = esp_codec_dev_set_out_vol(speaker, speaker_volume);
-    if (err == ESP_OK) {
-        err = esp_codec_dev_set_out_mute(speaker, false);
-    }
+    ESP_RETURN_ON_ERROR(ensure_audio_codec(&speaker), TAG, "Cannot start playback");
+    esp_err_t err = open_audio_codec(speaker.handle);
     if (err != ESP_OK) {
-        esp_codec_dev_close(speaker);
+        // ES8311 enable can turn on the amp before reporting a codec failure.
+        gpio_set_level(BSP_POWER_AMP_IO, 0);
+        ESP_LOGE(TAG, "ES8311 open failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = apply_speaker_volume(speaker_volume);
+    if (err != ESP_OK) {
+        gpio_set_level(BSP_POWER_AMP_IO, 0);
+        esp_codec_dev_close(speaker.handle);
         return err;
     }
     playback_pending = false;
@@ -246,8 +299,11 @@ esp_err_t jz_board_playback_write(const int16_t *samples, size_t sample_count)
             stereo[AUDIO_CHANNELS * i + 1] = samples[offset + i];
         }
         int bytes = (int)(count * AUDIO_CHANNELS * sizeof(int16_t));
+        esp_err_t err = esp_codec_dev_write(speaker.handle, stereo, bytes);
+        // A failed write may already have queued part of the block.
         playback_pending = true;
-        ESP_RETURN_ON_ERROR(esp_codec_dev_write(speaker, stereo, bytes), TAG, "ES8311 write failed");
+        playback_last_write = xTaskGetTickCount();
+        ESP_RETURN_ON_ERROR(err, TAG, "ES8311 write failed");
         offset += count;
     }
     return ESP_OK;
@@ -259,7 +315,11 @@ esp_err_t jz_board_playback_drain(void)
         return ESP_ERR_INVALID_STATE;
     }
     if (playback_pending) {
-        vTaskDelay(pdMS_TO_TICKS(AUDIO_DRAIN_MS) + 1);
+        const TickType_t drain_ticks = pdMS_TO_TICKS(AUDIO_DRAIN_MS) + 1;
+        const TickType_t elapsed = xTaskGetTickCount() - playback_last_write;
+        if (elapsed < drain_ticks) {
+            vTaskDelay(drain_ticks - elapsed);
+        }
         playback_pending = false;
     }
     return ESP_OK;
@@ -270,16 +330,15 @@ esp_err_t jz_board_playback_stop(void)
     if (audio_mode != AUDIO_PLAYING) {
         return ESP_OK;
     }
-    esp_err_t mute_err = ESP_OK;
+    // Cut the hardware amplifier before draining cancelled DMA data. The
+    // codec's mute wrapper can report success even if its register write fails.
+    esp_err_t mute_err = gpio_set_level(BSP_POWER_AMP_IO, 0);
     if (playback_pending) {
-        // The BSP clears a DMA buffer after transmission. Let it consume any
-        // cancelled audio silently so the next playback starts with clean DMA.
-        mute_err = esp_codec_dev_set_out_mute(speaker, true);
         jz_board_playback_drain();
     }
-    ESP_RETURN_ON_ERROR(esp_codec_dev_close(speaker), TAG, "ES8311 close failed");
+    esp_err_t close_err = esp_codec_dev_close(speaker.handle);
     audio_mode = AUDIO_IDLE;
-    return mute_err;
+    return close_err != ESP_OK ? close_err : mute_err;
 }
 
 esp_err_t jz_board_playback_set_volume(uint8_t percent)
@@ -288,7 +347,7 @@ esp_err_t jz_board_playback_set_volume(uint8_t percent)
         return ESP_ERR_INVALID_ARG;
     }
     if (audio_mode == AUDIO_PLAYING) {
-        ESP_RETURN_ON_ERROR(esp_codec_dev_set_out_vol(speaker, percent), TAG, "ES8311 volume failed");
+        ESP_RETURN_ON_ERROR(apply_speaker_volume(percent), TAG, "Could not set speaker volume");
     }
     speaker_volume = percent;
     return ESP_OK;
@@ -311,23 +370,34 @@ esp_err_t jz_board_battery_read(jz_board_battery_t *battery)
 
     // Read the same AXP2101 registers as the Waveshare 01_AXP2101 example.
     // No charger, gauge, or power-rail configuration is written by this component.
+    if (!battery_id_verified) {
+        uint8_t chip_id;
+        esp_err_t err = read_pmic(AXP2101_CHIP_ID_REG, &chip_id);
+        if (err != ESP_OK) {
+            return err;
+        }
+        if (chip_id != AXP2101_CHIP_ID) {
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        battery_id_verified = true;
+    }
     uint8_t status;
     esp_err_t err = read_pmic(AXP2101_STATUS1, &status);
     if (err != ESP_OK || !(status & AXP2101_BATTERY_PRESENT)) {
         return err;
     }
+    battery->present = true;
     err = read_pmic(AXP2101_STATUS2, &status);
     if (err != ESP_OK) {
         return err;
     }
+    battery->charging = (status & AXP2101_CURRENT_DIRECTION_MASK) == AXP2101_CHARGING;
     uint8_t percent;
     err = read_pmic(AXP2101_BATTERY_PERCENT, &percent);
     if (err != ESP_OK) {
         return err;
     }
 
-    battery->present = true;
-    battery->charging = (status >> AXP2101_CHARGE_STATE_SHIFT) == AXP2101_CHARGING;
     if (percent <= 100) {
         battery->percent = percent;
     }

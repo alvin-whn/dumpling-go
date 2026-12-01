@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <stdbool.h>
@@ -56,10 +57,10 @@ typedef struct {
 
 typedef void (*jz_ui_event_cb_t)(jz_ui_event_t event, void *ctx);
 
-/** Initialize once, after the default LVGL display starts, with its lock held. */
+/** Start the UI on the default display with its lock held. Repeated calls update the callback. */
 void jz_ui_init(jz_ui_event_cb_t cb, void *ctx);
 
-/** Render the caller's state with the display lock held. Text is copied. */
+/** Render under the display lock. String fields are NUL-terminated UTF-8 and copied as previews. */
 void jz_ui_set_state(const jz_ui_state_t *state);
 
 #ifdef __cplusplus

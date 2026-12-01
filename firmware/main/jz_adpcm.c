@@ -99,13 +99,18 @@ void jz_adpcm_encode(const int16_t pcm[JZ_AUDIO_FRAME_SAMPLES],
     }
 }
 
+bool jz_adpcm_frame_valid(const uint8_t frame[JZ_AUDIO_FRAME_BYTES])
+{
+    return frame[2] <= MAX_INDEX && frame[3] == 0 && (frame[JZ_AUDIO_FRAME_BYTES - 1] & 0xf0) == 0;
+}
+
 bool jz_adpcm_decode(const uint8_t frame[JZ_AUDIO_FRAME_BYTES],
                      int16_t pcm[JZ_AUDIO_FRAME_SAMPLES])
 {
-    int index = frame[2];
-    if (index > MAX_INDEX || frame[3] != 0 || (frame[JZ_AUDIO_FRAME_BYTES - 1] & 0xf0) != 0) {
+    if (!jz_adpcm_frame_valid(frame)) {
         return false;
     }
+    int index = frame[2];
     unsigned first = frame[0] | ((unsigned)frame[1] << 8);
     int predictor = first >= 32768 ? (int)first - 65536 : (int)first;
     pcm[0] = (int16_t)predictor;

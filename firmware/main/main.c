@@ -5,12 +5,17 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef JZ_HOST_TEST
+#include "test_platform.h"
+#else
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/task.h"
 #include "nvs_flash.h"
+#endif
 
 #include "jz_adpcm.h"
 #include "jz_ble.h"
@@ -23,12 +28,20 @@ enum {
     DIAGNOSTIC_FRAMES = 200,
     PLAY_FRAMES = 1200,
     TONE_FRAMES = 12,
-    QUEUE_DEPTH = 40,
+    BLE_QUEUE_DEPTH = 40,
+    TOUCH_QUEUE_DEPTH = 8,
+    UPLOAD_BUDGET = 16,
     OUTBOX_DEPTH = 8,
     IDLE_BRIGHTNESS = 18,
     ACTIVE_BRIGHTNESS = 65,
     DIM_AFTER_MS = 45000,
+    DIM_RETRY_MS = 5000,
     BATTERY_POLL_MS = 30000,
+    INDICATION_TIMEOUT_MS = 5000,
+    DISCONNECT_RETRY_MS = 500,
+    DOWNLOAD_IDLE_MS = 8000,
+    DOWNLOAD_TOTAL_MS = 60000,
+    VOICE_START_FRAMES = 3,
 };
 
 typedef enum {
@@ -41,24 +54,12 @@ typedef enum {
     APP_TONE,
 } app_mode_t;
 
-typedef enum {
-    EVENT_TOUCH,
-    EVENT_BLE,
-} event_kind_t;
-
 typedef struct {
-    event_kind_t kind;
-    union {
-        jz_ui_event_t touch;
-        struct {
-            jz_ble_event_type_t type;
-            jz_ble_link_t link;
-            esp_err_t status;
-            size_t length;
-            uint8_t value[JZ_BLE_MAX_VALUE_LEN];
-        } ble;
-    };
-} app_event_t;
+    jz_ble_event_type_t type;
+    uint32_t generation;
+    size_t length;
+    uint8_t value[JZ_BLE_MAX_VALUE_LEN];
+} ble_event_t;
 
 typedef struct {
     size_t length;
@@ -71,29 +72,42 @@ typedef struct {
 } control_completion_t;
 
 typedef struct {
+    uint32_t generation;
+    uint16_t turn;
+} audio_failure_t;
+
+typedef struct {
     char value[JZ_WIRE_TEXT_MAX + 1];
     uint16_t size;
     uint16_t received;
 } transcript_t;
 
 typedef struct {
-    QueueHandle_t queue;
-    QueueHandle_t completion;
+    TaskHandle_t task;
+    QueueHandle_t ble_events;
+    QueueHandle_t touches;
+    QueueHandle_t control_completions;
+    QueueHandle_t audio_failures;
     jz_ui_state_t ui;
     jz_ble_link_t link;
     app_mode_t mode;
     bool ui_dirty;
     bool ble_enabled;
     bool peer_ready;
-    bool control_pending;
+    bool hello_pending;
+    bool link_restarting;
     bool dimmed;
-    int64_t touched_at;
+    int64_t dim_at;
     int64_t battery_at;
     int64_t deadline;
+    int64_t download_limit;
+    int64_t disconnect_at;
 
     control_t outbox[OUTBOX_DEPTH];
     size_t first_control;
     size_t control_count;
+    uint8_t control_pending;
+    int64_t control_deadline;
 
     uint16_t turn;
     uint16_t next_turn;
@@ -108,6 +122,7 @@ typedef struct {
     uint16_t uplink_credit;
     uint8_t sent_offset;
     bool voice_seen;
+    unsigned voiced_frames;
     unsigned quiet_frames;
 
     uint16_t expected;
@@ -164,7 +179,7 @@ static void render(app_t *app)
 
 static void display_active(app_t *app)
 {
-    app->touched_at = now_ms();
+    app->dim_at = now_ms() + DIM_AFTER_MS;
     if (app->dimmed && jz_board_display_set_brightness(ACTIVE_BRIGHTNESS) == ESP_OK) {
         app->dimmed = false;
     }
@@ -187,12 +202,35 @@ static void clear_controls(app_t *app)
 {
     app->control_count = 0;
     app->first_control = 0;
-    app->control_pending = false;
+    app->control_pending = 0;
+    app->control_deadline = 0;
+    app->hello_pending = false;
+}
+
+static bool link_usable(const jz_ble_link_t *link)
+{
+    return link->connected && link->encrypted && link->control_subscribed &&
+           link->audio_subscribed && link->max_value_len >= JZ_WIRE_CONTROL_MAX &&
+           link->max_value_len <= JZ_BLE_MAX_VALUE_LEN;
+}
+
+static const char *connection_status(const app_t *app, const char *ready)
+{
+    if (!app->ble_enabled) {
+        return "蓝牙启动失败，请重启";
+    }
+    if (app->link_restarting) {
+        return "蓝牙连接异常，请重连";
+    }
+    if (app->hello_pending) {
+        return "正在连接 iPhone";
+    }
+    return app->peer_ready ? ready : "等待 iPhone 连接";
 }
 
 static bool put_control(app_t *app, const uint8_t *value, size_t length)
 {
-    if (!app->peer_ready || app->control_count == OUTBOX_DEPTH ||
+    if (!link_usable(&app->link) || app->link_restarting || app->control_count == OUTBOX_DEPTH ||
         length == 0 || length > JZ_WIRE_CONTROL_MAX) {
         return false;
     }
@@ -200,6 +238,9 @@ static bool put_control(app_t *app, const uint8_t *value, size_t length)
     app->outbox[tail].length = length;
     memcpy(app->outbox[tail].value, value, length);
     ++app->control_count;
+    if (!app->control_deadline) {
+        app->control_deadline = now_ms() + INDICATION_TIMEOUT_MS;
+    }
     return true;
 }
 
@@ -213,11 +254,14 @@ static bool put_turn_value(app_t *app, uint8_t opcode, uint16_t number)
 
 static void stop_audio(app_t *app)
 {
+    esp_err_t err = ESP_OK;
     if (app->mode == APP_RECORD) {
-        jz_board_capture_stop();
+        err = jz_board_capture_stop();
+    } else if (app->mode == APP_PLAY || app->mode == APP_TONE) {
+        err = jz_board_playback_stop();
     }
-    if (app->mode == APP_PLAY || app->mode == APP_TONE) {
-        jz_board_playback_stop();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not stop audio: %s", esp_err_to_name(err));
     }
 }
 
@@ -234,26 +278,29 @@ static void cancel(app_t *app, uint8_t reason, const char *status)
     app->turn = 0;
     app->mode = APP_IDLE;
     app->deadline = 0;
+    app->download_limit = 0;
     display_active(app);
     show_status(app, status);
 }
 
-static void session_lost(app_t *app)
+static void session_lost(app_t *app, const char *status)
 {
     app->peer_ready = false;
     clear_controls(app);
     if (app->turn != 0) {
-        cancel(app, 0, "连接已断开，本句已取消");
+        cancel(app, 0, status);
     } else if (app->mode == APP_IDLE && app->ui.page != JZ_UI_PAGE_SETTINGS) {
-        show_status(app, "请连接 iPhone 上的饺子游");
+        show_status(app, status);
     }
     app->ui_dirty = true;
 }
 
-static bool link_usable(const jz_ble_link_t *link)
+static void reconnect_after_control_failure(app_t *app, esp_err_t error)
 {
-    return link->connected && link->encrypted && link->control_subscribed &&
-           link->audio_subscribed && link->max_value_len > JZ_WIRE_AUDIO_HEADER;
+    ESP_LOGW(TAG, "BLE control failed: %s", esp_err_to_name(error));
+    app->link_restarting = true;
+    app->disconnect_at = now_ms();
+    session_lost(app, "蓝牙连接异常，请重连");
 }
 
 static void sync_link(app_t *app)
@@ -262,16 +309,31 @@ static void sync_link(app_t *app)
     if (!app->ble_enabled || jz_ble_get_link(&link) != ESP_OK) {
         return;
     }
-    if (app->link.generation != link.generation ||
-        (app->peer_ready && !link_usable(&link))) {
-        session_lost(app);
+    bool had_session = app->peer_ready || app->hello_pending;
+    if (app->link.generation != link.generation || (had_session && !link_usable(&link))) {
+        if (app->link.generation != link.generation || !link.connected) {
+            app->link_restarting = false;
+        }
+        session_lost(app, app->turn ? "连接已断开，本句已取消" : "等待 iPhone 连接");
     }
     app->link = link;
 }
 
 static void service_control(app_t *app)
 {
-    if (!app->peer_ready || app->control_pending || app->control_count == 0) {
+    int64_t now = now_ms();
+    if (app->link_restarting) {
+        if (app->link.connected && now >= app->disconnect_at) {
+            jz_ble_disconnect(app->link.generation);
+            app->disconnect_at = now + DISCONNECT_RETRY_MS;
+        }
+        return;
+    }
+    if (app->control_deadline && now >= app->control_deadline) {
+        reconnect_after_control_failure(app, ESP_ERR_TIMEOUT);
+        return;
+    }
+    if (app->control_pending || app->control_count == 0) {
         return;
     }
     control_t *message = &app->outbox[app->first_control];
@@ -280,11 +342,11 @@ static void service_control(app_t *app)
         return;
     }
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Control send failed: %s", esp_err_to_name(err));
-        session_lost(app);
+        reconnect_after_control_failure(app, err);
         return;
     }
-    app->control_pending = true;
+    app->control_pending = message->value[0];
+    app->control_deadline = now + INDICATION_TIMEOUT_MS;
     app->first_control = (app->first_control + 1) % OUTBOX_DEPTH;
     --app->control_count;
 }
@@ -296,6 +358,7 @@ static void clear_media(app_t *app)
     app->uplink_credit = 0;
     app->sent_offset = 0;
     app->voice_seen = false;
+    app->voiced_frames = 0;
     app->quiet_frames = 0;
     app->replay = 0;
     app->replay_is_translation = false;
@@ -307,7 +370,7 @@ static void start_capture(app_t *app, bool is_local_test, uint8_t source)
         return;
     }
     if (!is_local_test && !app->peer_ready) {
-        show_status(app, "请连接 iPhone 上的饺子游");
+        show_status(app, connection_status(app, "选择说话方向"));
         return;
     }
     if (app->audio == NULL) {
@@ -356,13 +419,19 @@ static void start_playback(app_t *app, bool tone)
     app->play_at = 0;
     app->mode = tone ? APP_TONE : APP_PLAY;
     app->deadline = now_ms() + 30000;
+    app->download_limit = 0;
     show_status(app, tone ? "正在播放测试音" : "正在播报");
 }
 
 static void finish_capture(app_t *app)
 {
-    jz_board_capture_stop();
+    esp_err_t err = jz_board_capture_stop();
     app->mode = APP_IDLE;
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Capture stop failed: %s", esp_err_to_name(err));
+        cancel(app, JZ_CANCEL_AUDIO, "录音结束失败，请重试");
+        return;
+    }
     if (app->frames == 0) {
         cancel(app, JZ_CANCEL_USER, "录音太短，请重试");
         return;
@@ -404,10 +473,16 @@ static void capture_step(app_t *app)
     bool diagnostic = app->turn == 0;
     if (!diagnostic) {
         if (voice_present(app->pcm)) {
-            app->voice_seen = true;
+            if (app->voiced_frames < VOICE_START_FRAMES) {
+                ++app->voiced_frames;
+            }
+            app->voice_seen |= app->voiced_frames == VOICE_START_FRAMES;
             app->quiet_frames = 0;
-        } else if (app->voice_seen) {
-            ++app->quiet_frames;
+        } else {
+            app->voiced_frames = 0;
+            if (app->voice_seen) {
+                ++app->quiet_frames;
+            }
         }
     }
     if (app->frames == (diagnostic ? DIAGNOSTIC_FRAMES : RECORD_FRAMES) ||
@@ -421,7 +496,8 @@ static void upload_step(app_t *app)
     if (app->turn == 0 || app->control_pending || app->control_count > 0) {
         return;
     }
-    while (app->sent < app->frames && app->sent < app->uplink_credit) {
+    for (unsigned packets = 0; packets < UPLOAD_BUDGET &&
+         app->sent < app->frames && app->sent < app->uplink_credit; ++packets) {
         uint8_t packet[JZ_BLE_MAX_VALUE_LEN];
         size_t remaining = JZ_AUDIO_FRAME_BYTES - app->sent_offset;
         size_t chunk = app->link.max_value_len - JZ_WIRE_AUDIO_HEADER;
@@ -459,7 +535,6 @@ static void upload_step(app_t *app)
     }
 }
 
-
 static void complete_turn(app_t *app, const char *status)
 {
     if (app->turn != 0) {
@@ -472,6 +547,7 @@ static void complete_turn(app_t *app, const char *status)
     app->turn = 0;
     app->mode = APP_IDLE;
     app->deadline = 0;
+    app->download_limit = 0;
     display_active(app);
     show_status(app, status);
 }
@@ -499,9 +575,10 @@ static void playback_step(app_t *app)
     }
     if (++app->play_at == (tone ? TONE_FRAMES : app->replay)) {
         err = jz_board_playback_drain();
-        jz_board_playback_stop();
+        esp_err_t stop_err = jz_board_playback_stop();
         app->mode = APP_IDLE;
-        if (err != ESP_OK) {
+        if (err != ESP_OK || stop_err != ESP_OK) {
+            ESP_LOGW(TAG, "Playback end failed: %s", esp_err_to_name(err != ESP_OK ? err : stop_err));
             cancel(app, JZ_CANCEL_AUDIO, "扬声器播放失败");
             return;
         }
@@ -643,7 +720,9 @@ static bool take_audio_begin(app_t *app, const uint8_t *value, size_t size)
     app->received_offset = 0;
     app->downlink_credit = 0;
     app->mode = APP_DOWNLOAD;
-    app->deadline = now_ms() + 8000;
+    int64_t now = now_ms();
+    app->deadline = now + DOWNLOAD_IDLE_MS;
+    app->download_limit = now + DOWNLOAD_TOTAL_MS;
     show_status(app, "正在接收播报");
     return offer_downlink_credit(app);
 }
@@ -663,13 +742,13 @@ static void receive_audio(app_t *app, const uint8_t *value, size_t size)
         return;
     }
     memcpy(app->audio[frame] + offset, value + JZ_WIRE_AUDIO_HEADER, received);
-    app->deadline = now_ms() + 8000;
+    app->deadline = now_ms() + DOWNLOAD_IDLE_MS;
     if (offset + received != JZ_AUDIO_FRAME_BYTES) {
         app->received_offset += (uint8_t)received;
         return;
     }
 
-    if (!jz_adpcm_decode(app->audio[frame], app->pcm)) {
+    if (!jz_adpcm_frame_valid(app->audio[frame])) {
         cancel(app, JZ_CANCEL_WIRE, "音频格式无效");
         return;
     }
@@ -686,14 +765,8 @@ static void receive_audio(app_t *app, const uint8_t *value, size_t size)
 
 static void receive_hello(app_t *app, const uint8_t *value, size_t size)
 {
-    if (!link_usable(&app->link) || size != 2 || app->turn != 0) {
-        return;
-    }
-    if (value[1] != JZ_WIRE_VERSION) {
-        uint8_t reject[] = { JZ_NOTIFY_HELLO_REJECT, JZ_WIRE_VERSION };
-        if (!app->control_pending && app->control_count == 0) {
-            jz_ble_send_control(app->link.generation, reject, sizeof(reject));
-        }
+    if (!link_usable(&app->link) || size != 2 || app->turn != 0 || app->hello_pending ||
+        app->link_restarting) {
         return;
     }
 
@@ -701,13 +774,39 @@ static void receive_hello(app_t *app, const uint8_t *value, size_t size)
     jz_wire_put_u16(ack + 3, app->link.max_value_len);
     jz_wire_put_u16(ack + 5, JZ_BOARD_AUDIO_SAMPLE_RATE);
     jz_wire_put_u16(ack + 7, JZ_AUDIO_FRAME_SAMPLES);
-    app->peer_ready = true;
-    if (!put_control(app, ack, sizeof(ack))) {
-        session_lost(app);
+    const uint8_t reject[] = { JZ_NOTIFY_HELLO_REJECT, JZ_WIRE_VERSION };
+    const bool compatible = value[1] == JZ_WIRE_VERSION;
+    if (!put_control(app, compatible ? ack : reject, compatible ? sizeof(ack) : sizeof(reject))) {
+        reconnect_after_control_failure(app, ESP_ERR_NO_MEM);
         return;
     }
-    if (app->mode == APP_IDLE) {
-        show_status(app, "已连接，准备就绪");
+    app->peer_ready = false;
+    app->hello_pending = true;
+    if (app->mode == APP_IDLE && app->ui.page != JZ_UI_PAGE_SETTINGS) {
+        show_status(app, "正在连接 iPhone");
+    }
+    app->ui_dirty = true;
+}
+
+static void complete_control(app_t *app, const control_completion_t *completion)
+{
+    if (completion->generation != app->link.generation || !app->control_pending) {
+        return;
+    }
+    uint8_t opcode = app->control_pending;
+    app->control_pending = 0;
+    if (completion->status != ESP_OK) {
+        reconnect_after_control_failure(app, completion->status);
+        return;
+    }
+    app->control_deadline = app->control_count ? now_ms() + INDICATION_TIMEOUT_MS : 0;
+    if (opcode != JZ_NOTIFY_HELLO && opcode != JZ_NOTIFY_HELLO_REJECT) {
+        return;
+    }
+    app->hello_pending = false;
+    app->peer_ready = opcode == JZ_NOTIFY_HELLO;
+    if (app->mode == APP_IDLE && app->ui.page != JZ_UI_PAGE_SETTINGS) {
+        show_status(app, app->peer_ready ? "已连接，准备就绪" : "手机协议版本不兼容");
     }
     app->ui_dirty = true;
 }
@@ -774,6 +873,9 @@ static void on_touch(app_t *app, jz_ui_event_t touch)
     case JZ_UI_EVT_SELECT_EN:
     case JZ_UI_EVT_SELECT_JA:
     case JZ_UI_EVT_SELECT_KO:
+        if (app->ui.page != JZ_UI_PAGE_HOME || app->mode != APP_IDLE) {
+            break;
+        }
         if (app->ui.language != (jz_ui_lang_t)(touch - JZ_UI_EVT_SELECT_EN)) {
             app->replay = 0;
             app->text_ready = false;
@@ -782,8 +884,11 @@ static void on_touch(app_t *app, jz_ui_event_t touch)
         app->ui_dirty = true;
         break;
     case JZ_UI_EVT_START:
+        if (app->ui.page != JZ_UI_PAGE_HOME || app->mode != APP_IDLE) {
+            break;
+        }
         app->ui.page = JZ_UI_PAGE_CHAT;
-        show_status(app, app->peer_ready ? "选择说话方向" : "请连接 iPhone 上的饺子游");
+        show_status(app, connection_status(app, "选择说话方向"));
         break;
     case JZ_UI_EVT_SPEAK_LOCAL:
     case JZ_UI_EVT_SPEAK_OTHER:
@@ -809,97 +914,128 @@ static void on_touch(app_t *app, jz_ui_event_t touch)
         }
         break;
     case JZ_UI_EVT_BACK:
+        if (app->ui.page == JZ_UI_PAGE_HOME) {
+            break;
+        }
         if (app->mode != APP_IDLE) {
             cancel(app, JZ_CANCEL_USER, "已结束");
         }
         app->ui.page = JZ_UI_PAGE_HOME;
-        show_status(app, app->peer_ready ? "已连接，准备就绪" : "等待 iPhone 连接");
+        show_status(app, connection_status(app, "已连接，准备就绪"));
         break;
     case JZ_UI_EVT_OPEN_SETTINGS:
+        if (app->ui.page != JZ_UI_PAGE_HOME || app->mode != APP_IDLE) {
+            break;
+        }
         app->ui.page = JZ_UI_PAGE_SETTINGS;
         show_status(app, "可独立测试麦克风和扬声器");
         break;
     case JZ_UI_EVT_REPLAY:
-        if (app->mode == APP_IDLE && app->replay > 0 && app->replay_is_translation) {
+        if (app->ui.page == JZ_UI_PAGE_CHAT && app->mode == APP_IDLE &&
+            app->replay > 0 && app->replay_is_translation) {
             start_playback(app, false);
         }
         break;
     }
 }
 
-static void on_event(app_t *app, const app_event_t *event)
+static void on_ble_event(app_t *app, const ble_event_t *event)
 {
-    if (event->kind == EVENT_TOUCH) {
-        on_touch(app, event->touch);
+    if (event->generation != app->link.generation || !link_usable(&app->link)) {
         return;
     }
-    if (event->ble.link.generation != app->link.generation) {
-        return;
-    }
-    switch (event->ble.type) {
-    case JZ_BLE_EVENT_CONTROL_RX:
-        receive_control(app, event->ble.value, event->ble.length);
-        break;
-    case JZ_BLE_EVENT_AUDIO_RX:
-        receive_audio(app, event->ble.value, event->ble.length);
-        break;
-    case JZ_BLE_EVENT_AUDIO_TX_FAILED:
-        if (app->turn != 0 && event->ble.length >= JZ_WIRE_AUDIO_HEADER &&
-            jz_wire_u16(event->ble.value) == app->turn) {
-            cancel(app, JZ_CANCEL_LINK, "音频传输失败，请重试");
-        }
-        break;
-    case JZ_BLE_EVENT_CONTROL_TX_DONE:
-    case JZ_BLE_EVENT_LINK_CHANGED:
-        break;
+    if (event->type == JZ_BLE_EVENT_CONTROL_RX) {
+        receive_control(app, event->value, event->length);
+    } else if (event->type == JZ_BLE_EVENT_AUDIO_RX) {
+        receive_audio(app, event->value, event->length);
     }
 }
 
 static void ui_callback(jz_ui_event_t touch, void *context)
 {
     app_t *app = context;
-    app_event_t event = { .kind = EVENT_TOUCH, .touch = touch };
-    if (xQueueSend(app->queue, &event, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "Skipped touch event because the event queue is full");
+    if (xQueueSend(app->touches, &touch, 0) == pdTRUE) {
+        xTaskNotifyGive(app->task);
+    } else {
+        ESP_LOGW(TAG, "Touch queue is full");
     }
 }
 
 static bool ble_callback(const jz_ble_event_t *event, void *context)
 {
     app_t *app = context;
-    // An indication completion must survive a full audio receive queue. There
-    // can only be one pending indication for the application to acknowledge.
-    if (event->type == JZ_BLE_EVENT_CONTROL_TX_DONE) {
+    bool accepted = true;
+    if (event->type == JZ_BLE_EVENT_LINK_CHANGED) {
+        // The main task reads the coalesced state directly.
+    } else if (event->type == JZ_BLE_EVENT_CONTROL_TX_DONE) {
         const control_completion_t completion = {
             .generation = event->link.generation,
             .status = event->status,
         };
-        return xQueueOverwrite(app->completion, &completion) == pdTRUE;
-    }
-    if (event->len > JZ_BLE_MAX_VALUE_LEN || (event->len && event->data == NULL)) {
-        return false;
-    }
-    app_event_t message = {
-        .kind = EVENT_BLE,
-        .ble = {
+        accepted = xQueueOverwrite(app->control_completions, &completion) == pdTRUE;
+    } else if (event->type == JZ_BLE_EVENT_AUDIO_TX_FAILED) {
+        if (event->len < JZ_WIRE_AUDIO_HEADER || event->data == NULL) {
+            return false;
+        }
+        const audio_failure_t failure = {
+            .generation = event->link.generation,
+            .turn = jz_wire_u16(event->data),
+        };
+        accepted = xQueueOverwrite(app->audio_failures, &failure) == pdTRUE;
+    } else {
+        if (event->len > JZ_BLE_MAX_VALUE_LEN || (event->len && event->data == NULL)) {
+            return false;
+        }
+        ble_event_t message = {
             .type = event->type,
-            .link = event->link,
-            .status = event->status,
+            .generation = event->link.generation,
             .length = event->len,
-        },
-    };
-    if (event->len) {
-        memcpy(message.ble.value, event->data, event->len);
+        };
+        if (event->len) {
+            memcpy(message.value, event->data, event->len);
+        }
+        accepted = xQueueSend(app->ble_events, &message, 0) == pdTRUE;
     }
-    return xQueueSend(app->queue, &message, 0) == pdTRUE;
+    if (accepted) {
+        xTaskNotifyGive(app->task);
+    }
+    return accepted;
+}
+
+static void service_events(app_t *app)
+{
+    sync_link(app);
+    control_completion_t completion;
+    if (xQueueReceive(app->control_completions, &completion, 0) == pdTRUE) {
+        complete_control(app, &completion);
+    }
+    audio_failure_t failure;
+    if (xQueueReceive(app->audio_failures, &failure, 0) == pdTRUE &&
+        failure.generation == app->link.generation && app->turn != 0 && failure.turn == app->turn) {
+        cancel(app, JZ_CANCEL_LINK, "音频传输失败，请重试");
+    }
+
+    jz_ui_event_t touch;
+    for (unsigned i = 0; i < TOUCH_QUEUE_DEPTH && xQueueReceive(app->touches, &touch, 0) == pdTRUE; ++i) {
+        on_touch(app, touch);
+    }
+
+    int64_t now = now_ms();
+    if (app->mode == APP_DOWNLOAD && (now >= app->download_limit || now >= app->deadline)) {
+        cancel(app, JZ_CANCEL_TIMEOUT, "播报接收超时，可查看译文");
+    } else if (app->deadline && now >= app->deadline) {
+        cancel(app, JZ_CANCEL_TIMEOUT, "本句处理超时，请重试");
+    }
+
+    ble_event_t event;
+    for (unsigned i = 0; i < 8 && xQueueReceive(app->ble_events, &event, 0) == pdTRUE; ++i) {
+        on_ble_event(app, &event);
+    }
 }
 
 static void app_step(app_t *app)
 {
     int64_t at = now_ms();
-    if (app->deadline && at >= app->deadline) {
-        cancel(app, JZ_CANCEL_TIMEOUT, "本句处理超时，请重试");
-    }
     service_control(app);
 
     if (app->mode == APP_RECORD) {
@@ -913,15 +1049,32 @@ static void app_step(app_t *app)
     }
 
     if (app->mode == APP_IDLE) {
-        if (!app->dimmed && at - app->touched_at >= DIM_AFTER_MS &&
-            jz_board_display_set_brightness(IDLE_BRIGHTNESS) == ESP_OK) {
-            app->dimmed = true;
+        if (!app->dimmed && at >= app->dim_at) {
+            if (jz_board_display_set_brightness(IDLE_BRIGHTNESS) == ESP_OK) {
+                app->dimmed = true;
+            } else {
+                app->dim_at = at + DIM_RETRY_MS;
+            }
         }
         if (at - app->battery_at >= BATTERY_POLL_MS) {
             battery_update(app);
         }
     }
     render(app);
+}
+
+static void init_queues(app_t *app)
+{
+    static StaticQueue_t ble_storage, touch_storage, completion_storage, failure_storage;
+    static uint8_t ble_bytes[BLE_QUEUE_DEPTH * sizeof(ble_event_t)];
+    static uint8_t touch_bytes[TOUCH_QUEUE_DEPTH * sizeof(jz_ui_event_t)];
+    static uint8_t completion_bytes[sizeof(control_completion_t)];
+    static uint8_t failure_bytes[sizeof(audio_failure_t)];
+    app->task = xTaskGetCurrentTaskHandle();
+    app->ble_events = xQueueCreateStatic(BLE_QUEUE_DEPTH, sizeof(ble_event_t), ble_bytes, &ble_storage);
+    app->touches = xQueueCreateStatic(TOUCH_QUEUE_DEPTH, sizeof(jz_ui_event_t), touch_bytes, &touch_storage);
+    app->control_completions = xQueueCreateStatic(1, sizeof(control_completion_t), completion_bytes, &completion_storage);
+    app->audio_failures = xQueueCreateStatic(1, sizeof(audio_failure_t), failure_bytes, &failure_storage);
 }
 
 void app_main(void)
@@ -939,12 +1092,7 @@ void app_main(void)
         ESP_LOGE(TAG, "1.75C board startup failed: %s", esp_err_to_name(err));
         return;
     }
-    app.queue = xQueueCreate(QUEUE_DEPTH, sizeof(app_event_t));
-    app.completion = xQueueCreate(1, sizeof(control_completion_t));
-    if (app.queue == NULL || app.completion == NULL) {
-        ESP_LOGE(TAG, "Could not allocate the application event queue");
-        return;
-    }
+    init_queues(&app);
     app.audio = heap_caps_malloc(PLAY_FRAMES * JZ_AUDIO_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (app.audio == NULL) {
         show_status(&app, "音频内存不足");
@@ -975,23 +1123,9 @@ void app_main(void)
 
     while (true) {
         const bool audio_running = app.mode == APP_RECORD || app.mode == APP_PLAY || app.mode == APP_TONE;
-        app_event_t event;
-        bool received = xQueueReceive(app.queue, &event, audio_running ? 0 : pdMS_TO_TICKS(20)) == pdTRUE;
-        sync_link(&app);
-        control_completion_t completion;
-        if (xQueueReceive(app.completion, &completion, 0) == pdTRUE &&
-            completion.generation == app.link.generation && app.control_pending) {
-            app.control_pending = false;
-            if (completion.status != ESP_OK) {
-                session_lost(&app);
-            }
-        }
-        for (unsigned i = 0; received && i < 8; ++i) {
-            on_event(&app, &event);
-            if (i < 7) {
-                received = xQueueReceive(app.queue, &event, 0) == pdTRUE;
-            }
-        }
+        const bool events_pending = uxQueueMessagesWaiting(app.ble_events) || uxQueueMessagesWaiting(app.touches);
+        ulTaskNotifyTake(pdTRUE, audio_running || events_pending ? 0 : pdMS_TO_TICKS(20));
+        service_events(&app);
         app_step(&app);
     }
 }

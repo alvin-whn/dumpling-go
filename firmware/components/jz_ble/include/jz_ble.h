@@ -27,7 +27,7 @@ typedef struct {
     bool audio_subscribed;
     uint16_t mtu;
     uint16_t max_value_len;
-    uint32_t generation;
+    uint32_t generation; /* Changes on connect, disconnect, or loss of full readiness. */
 } jz_ble_link_t;
 
 typedef enum {
@@ -59,12 +59,17 @@ esp_err_t jz_ble_init(jz_ble_event_callback_t callback, void *context);
 esp_err_t jz_ble_get_link(jz_ble_link_t *link);
 
 /* Queue a copy for the given generation. ESP_OK means accepted by the local queue.
- * ESP_ERR_TIMEOUT indicates backpressure. Never pass an old generation on a retry.
- * Reaching the encrypted link requires subscribing to the control characteristic.
- * For control indications, wait for CONTROL_TX_DONE before sending the next value.
+ * ESP_ERR_TIMEOUT indicates backpressure. Preserve the original generation in retries.
+ * A control send completes once with CONTROL_TX_DONE, unless its generation ends.
+ * After a generation change, discard old send and completion state.
  */
 esp_err_t jz_ble_send_control(uint32_t generation, const void *data, size_t len);
 esp_err_t jz_ble_send_audio(uint32_t generation, const void *data, size_t len);
+
+/* Request a disconnect on the host task without blocking. ESP_OK means accepted;
+ * wait for a link change or retry if the current generation remains connected.
+ */
+esp_err_t jz_ble_disconnect(uint32_t generation);
 
 #ifdef __cplusplus
 }
