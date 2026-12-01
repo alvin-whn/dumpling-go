@@ -217,6 +217,33 @@ static void test_disconnect_and_stale_packets(void)
     assert(!app.peer_ready && !app.hello_pending && app.control_count == 0);
 }
 
+static void test_discard_only_interrupted_media(void)
+{
+    app_t app;
+    reset(&app);
+    app.peer_ready = true;
+    app.ui.page = JZ_UI_PAGE_CHAT;
+    app.mode = APP_PLAY;
+    app.turn = 7;
+    app.text_started = true;
+    app.text_ready = true;
+    app.replay = 1;
+    app.replay_is_translation = true;
+    app.uplink_credit = 10;
+    app.downlink_credit = 1;
+    ++stub.link.generation;
+    service_events(&app);
+    assert(app.mode == APP_IDLE && app.turn == 0 && app.text_ready && !app.text_started);
+    assert(app.replay == 0 && !app.replay_is_translation);
+    assert(app.uplink_credit == 0 && app.downlink_credit == 0);
+
+    app.replay = 2;
+    app.replay_is_translation = true;
+    ++stub.link.generation;
+    service_events(&app);
+    assert(app.replay == 2 && app.replay_is_translation && app.text_ready);
+}
+
 static void test_urgent_events_survive_rx_flood(void)
 {
     app_t app;
@@ -265,6 +292,40 @@ static void test_upload_backpressure_and_small_mtu(void)
     assert(app.turn == 12 && app.mode == APP_WAIT_RESULT);
 }
 
+static void test_full_length_upload_with_late_credit(void)
+{
+    app_t app;
+    reset(&app);
+    app.peer_ready = true;
+    app.mode = APP_RECORD;
+    app.turn = 11;
+    app.frames = RECORD_FRAMES;
+    finish_capture(&app);
+
+    const uint8_t credit[] = { JZ_CMD_UPLOAD_CREDIT, 11, 0, 0x58, 0x02 };
+    receive_control(&app, credit, sizeof(credit));
+    int64_t started = host_now_ms;
+    while (app.mode == APP_UPLOAD && host_now_ms - started <= TRANSFER_TOTAL_MS) {
+        service_events(&app);
+        if (app.mode == APP_UPLOAD) {
+            upload_step(&app);
+        }
+        host_now_ms += 20;
+    }
+    assert(host_now_ms - started > TRANSFER_IDLE_MS);
+    assert(app.mode == APP_WAIT_RESULT && app.sent == RECORD_FRAMES && stub.audio_sends == 6600);
+
+    reset(&app);
+    app.peer_ready = true;
+    app.turn = 12;
+    app.frames = 1;
+    begin_transfer(&app, APP_UPLOAD);
+    host_now_ms += TRANSFER_IDLE_MS;
+    service_events(&app);
+    assert(app.mode == APP_IDLE && app.turn == 0 && stub.audio_sends == 0);
+    assert(app.outbox[app.first_control].value[0] == JZ_NOTIFY_CANCEL);
+}
+
 static void begin_result(app_t *app)
 {
     app->peer_ready = true;
@@ -294,7 +355,7 @@ static void test_transcript_and_download_bounds(void)
     assert(app.mode == APP_DOWNLOAD && app.downlink_credit == 1);
     uint8_t frame[20] = { 3, 0, 0, 0, 0 };
     for (unsigned offset = 0; offset < 120; offset += 15) {
-        host_now_ms += DOWNLOAD_IDLE_MS - 1;
+        host_now_ms += TRANSFER_IDLE_MS - 1;
         frame[4] = (uint8_t)offset;
         assert(host_now_ms < app.deadline);
         service_events(&app);
@@ -379,8 +440,10 @@ int main(void)
     test_handshake();
     test_control_timeout_and_reconnect();
     test_disconnect_and_stale_packets();
+    test_discard_only_interrupted_media();
     test_urgent_events_survive_rx_flood();
     test_upload_backpressure_and_small_mtu();
+    test_full_length_upload_with_late_credit();
     test_transcript_and_download_bounds();
     test_playback_and_replay();
     test_vad_and_audio_stop();

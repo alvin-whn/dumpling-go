@@ -39,8 +39,8 @@ enum {
     BATTERY_POLL_MS = 30000,
     INDICATION_TIMEOUT_MS = 5000,
     DISCONNECT_RETRY_MS = 500,
-    DOWNLOAD_IDLE_MS = 8000,
-    DOWNLOAD_TOTAL_MS = 60000,
+    TRANSFER_IDLE_MS = 8000,
+    TRANSFER_TOTAL_MS = 60000,
     VOICE_START_FRAMES = 3,
 };
 
@@ -100,7 +100,7 @@ typedef struct {
     int64_t dim_at;
     int64_t battery_at;
     int64_t deadline;
-    int64_t download_limit;
+    int64_t transfer_limit;
     int64_t disconnect_at;
 
     control_t outbox[OUTBOX_DEPTH];
@@ -252,6 +252,23 @@ static bool put_turn_value(app_t *app, uint8_t opcode, uint16_t number)
     return put_control(app, value, sizeof(value));
 }
 
+static void clear_media(app_t *app)
+{
+    app->frames = 0;
+    app->sent = 0;
+    app->uplink_credit = 0;
+    app->sent_offset = 0;
+    app->voice_seen = false;
+    app->voiced_frames = 0;
+    app->quiet_frames = 0;
+    app->expected = 0;
+    app->downlink_credit = 0;
+    app->received_offset = 0;
+    app->replay = 0;
+    app->play_at = 0;
+    app->replay_is_translation = false;
+}
+
 static void stop_audio(app_t *app)
 {
     esp_err_t err = ESP_OK;
@@ -275,10 +292,14 @@ static void cancel(app_t *app, uint8_t reason, const char *status)
             ESP_LOGW(TAG, "Cancel notification unavailable");
         }
     }
+    if (app->turn != 0) {
+        clear_media(app);
+        app->text_started = false;
+    }
     app->turn = 0;
     app->mode = APP_IDLE;
     app->deadline = 0;
-    app->download_limit = 0;
+    app->transfer_limit = 0;
     display_active(app);
     show_status(app, status);
 }
@@ -314,7 +335,11 @@ static void sync_link(app_t *app)
         if (app->link.generation != link.generation || !link.connected) {
             app->link_restarting = false;
         }
-        session_lost(app, app->turn ? "连接已断开，本句已取消" : "等待 iPhone 连接");
+        const char *status = "等待 iPhone 连接";
+        if (app->turn != 0) {
+            status = app->text_ready ? "连接已断开，译文仍可查看" : "连接已断开，本句已取消";
+        }
+        session_lost(app, status);
     }
     app->link = link;
 }
@@ -351,17 +376,12 @@ static void service_control(app_t *app)
     --app->control_count;
 }
 
-static void clear_media(app_t *app)
+static void begin_transfer(app_t *app, app_mode_t mode)
 {
-    app->frames = 0;
-    app->sent = 0;
-    app->uplink_credit = 0;
-    app->sent_offset = 0;
-    app->voice_seen = false;
-    app->voiced_frames = 0;
-    app->quiet_frames = 0;
-    app->replay = 0;
-    app->replay_is_translation = false;
+    int64_t now = now_ms();
+    app->mode = mode;
+    app->deadline = now + TRANSFER_IDLE_MS;
+    app->transfer_limit = now + TRANSFER_TOTAL_MS;
 }
 
 static void start_capture(app_t *app, bool is_local_test, uint8_t source)
@@ -419,7 +439,7 @@ static void start_playback(app_t *app, bool tone)
     app->play_at = 0;
     app->mode = tone ? APP_TONE : APP_PLAY;
     app->deadline = now_ms() + 30000;
-    app->download_limit = 0;
+    app->transfer_limit = 0;
     show_status(app, tone ? "正在播放测试音" : "正在播报");
 }
 
@@ -441,8 +461,7 @@ static void finish_capture(app_t *app)
         start_playback(app, false);
         return;
     }
-    app->mode = APP_UPLOAD;
-    app->deadline = now_ms() + 8000;
+    begin_transfer(app, APP_UPLOAD);
     show_status(app, "正在传输");
 }
 
@@ -516,6 +535,9 @@ static void upload_step(app_t *app)
             cancel(app, JZ_CANCEL_LINK, "音频传输失败，请重试");
             return;
         }
+        if (app->mode == APP_UPLOAD) {
+            app->deadline = now_ms() + TRANSFER_IDLE_MS;
+        }
         if (chunk == remaining) {
             ++app->sent;
             app->sent_offset = 0;
@@ -531,6 +553,7 @@ static void upload_step(app_t *app)
         }
         app->mode = APP_WAIT_RESULT;
         app->deadline = now_ms() + 30000;
+        app->transfer_limit = 0;
         show_status(app, "正在翻译");
     }
 }
@@ -547,7 +570,7 @@ static void complete_turn(app_t *app, const char *status)
     app->turn = 0;
     app->mode = APP_IDLE;
     app->deadline = 0;
-    app->download_limit = 0;
+    app->transfer_limit = 0;
     display_active(app);
     show_status(app, status);
 }
@@ -719,10 +742,7 @@ static bool take_audio_begin(app_t *app, const uint8_t *value, size_t size)
     app->expected = frames;
     app->received_offset = 0;
     app->downlink_credit = 0;
-    app->mode = APP_DOWNLOAD;
-    int64_t now = now_ms();
-    app->deadline = now + DOWNLOAD_IDLE_MS;
-    app->download_limit = now + DOWNLOAD_TOTAL_MS;
+    begin_transfer(app, APP_DOWNLOAD);
     show_status(app, "正在接收播报");
     return offer_downlink_credit(app);
 }
@@ -742,7 +762,7 @@ static void receive_audio(app_t *app, const uint8_t *value, size_t size)
         return;
     }
     memcpy(app->audio[frame] + offset, value + JZ_WIRE_AUDIO_HEADER, received);
-    app->deadline = now_ms() + DOWNLOAD_IDLE_MS;
+    app->deadline = now_ms() + TRANSFER_IDLE_MS;
     if (offset + received != JZ_AUDIO_FRAME_BYTES) {
         app->received_offset += (uint8_t)received;
         return;
@@ -1021,10 +1041,15 @@ static void service_events(app_t *app)
     }
 
     int64_t now = now_ms();
-    if (app->mode == APP_DOWNLOAD && (now >= app->download_limit || now >= app->deadline)) {
-        cancel(app, JZ_CANCEL_TIMEOUT, "播报接收超时，可查看译文");
-    } else if (app->deadline && now >= app->deadline) {
-        cancel(app, JZ_CANCEL_TIMEOUT, "本句处理超时，请重试");
+    if ((app->deadline && now >= app->deadline) ||
+        (app->transfer_limit && now >= app->transfer_limit)) {
+        const char *status = "本句处理超时，请重试";
+        if (app->mode == APP_UPLOAD) {
+            status = "音频发送超时，请重试";
+        } else if (app->mode == APP_DOWNLOAD) {
+            status = "播报接收超时，可查看译文";
+        }
+        cancel(app, JZ_CANCEL_TIMEOUT, status);
     }
 
     ble_event_t event;
