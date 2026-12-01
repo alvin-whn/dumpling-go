@@ -15,7 +15,7 @@
 | 平台 | 文件与要求 |
 | --- | --- |
 | 挂件固件 | Waveshare ESP32-S3-Touch-AMOLED-1.75C（SKU 33691 或 33692）。[下载 v0.1.0-dev.6 刷机包](https://github.com/alvin-whn/dumpling-go/releases/download/v0.1.0-dev.6/dumpling-go-175c-v0.1.0-dev.6.zip)。 |
-| iPhone App | iOS 18 或以上。可使用下文的 Xcode 真机安装方法。公开 iPhone 安装链接由 Apple TestFlight 或 App Store 提供，发布后会在 Releases 标明。 |
+| iPhone App | iOS 18 或以上。可使用下文的 Xcode 真机安装方法，或 [下载 Mac 模拟器包](https://github.com/alvin-whn/dumpling-go/releases/download/mobile-v0.1.0-beta.1/dumpling-go-ios-simulator.zip)。公开 iPhone 安装链接由 Apple TestFlight 或 App Store 提供，发布后会在 Releases 标明。 |
 | Android App | Android 13 或以上。从 [手机端发布页](https://github.com/alvin-whn/dumpling-go/releases/tag/mobile-v0.1.0-beta.1) 下载签名的 `dumpling-go-android-v0.1.0-beta.1.apk`。自动方向需要 Android 14 或以上及兼容的端上识别服务。 |
 
 ### 1. 刷写 1.75C 挂件固件
@@ -48,6 +48,16 @@
 4. 用 USB 将 iPhone 连接到 Mac，解锁手机并确认信任这台电脑。按系统提示启用开发者模式并重启手机。回到 Xcode，在顶部选择真实 iPhone 为运行目的地，按 `⌘R` 构建并安装。 [Apple 真机测试说明](https://developer.apple.com/documentation/xcode/running-your-app-in-simulator-or-on-a-device)
 5. 打开「饺子游」。在「翻译」页选英语、日语或韩语并点「准备语言包」。可先翻译一段输入文字。
 6. 唤醒挂件，在 iPhone 的「设备」页点「搜索附近的挂件」，选择 **Dumpling Go** 并允许蓝牙。核对两端六位数字并分别确认。首次语音会话时允许语音识别。系统需要支持当前语言对的端上识别与翻译。
+
+**在 Mac 模拟器预览。** 下载并解压上表的模拟器包。在 Xcode 中打开「Xcode → Open Developer Tool → Simulator」，启动一个 iPhone 模拟器。在解压目录的终端执行：
+
+```sh
+xcrun simctl list devices booted
+xcrun simctl install booted DumplingGo.app
+xcrun simctl launch booted com.alvinedgecloud.dumplinggo
+```
+
+模拟器可查看界面。蓝牙配对和挂件录播需要真机。 [浅色翻译页](docs/media/ios-conversation-light.png) · [深色设备页](docs/media/ios-device-dark.png)
 
 ### 3. 安装 Android App
 

@@ -12,6 +12,8 @@
 | 到货刷机和真机自检流程 | [固件指南](../firmware/README.md) |
 | 可直接用于剪辑的 466 × 466 界面图 | [原尺寸 PNG](media/) |
 | 六位数字比对页 | [示例配对界面](media/host-ui-preview-pairing.png) |
+| 微雪投稿封面和圆屏交互图，1920 × 1080 | [概念渲染封面](media/waveshare-dumpling-go-cover.jpg) · [圆屏交互图](media/waveshare-dumpling-go-round-ui.jpg) |
+| iPhone 17 模拟器原图 | [浅色翻译页](media/ios-conversation-light.png) · [深色设备页](media/ios-device-dark.png) |
 
 下图由固件的 LVGL 界面在电脑上渲染。会话字幕使用模拟数据，用于设计预览和视频分镜。
 
