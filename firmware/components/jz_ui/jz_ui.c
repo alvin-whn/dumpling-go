@@ -726,27 +726,34 @@ static void show_producer(void)
     lv_obj_fade_in(rights, 200, 90);
 }
 
-void jz_ui_init(jz_ui_event_cb_t cb, void *ctx)
+bool jz_ui_init(jz_ui_event_cb_t cb, void *ctx)
 {
-    ui.on_event = cb;
-    ui.event_context = ctx;
-    if (ui.app_screen || lv_display_get_default() == NULL) {
-        return;
+    if (lv_display_get_default() == NULL) {
+        return false;
+    }
+    if (ui.app_screen) {
+        ui.on_event = cb;
+        ui.event_context = ctx;
+        return true;
     }
 
-    ui.app_screen = lv_obj_create(NULL);
-    if (!ui.app_screen) {
-        return;
+    lv_obj_t *screen = lv_obj_create(NULL);
+    if (!screen) {
+        return false;
     }
-    lv_obj_add_event_cb(ui.app_screen, app_screen_deleted, LV_EVENT_DELETE, NULL);
-    style_screen(ui.app_screen);
-    ui.page_root = lv_obj_create(ui.app_screen);
-    if (!ui.page_root) {
-        lv_obj_delete(ui.app_screen);
-        return;
+    lv_obj_t *page_root = lv_obj_create(screen);
+    if (!page_root || !lv_obj_add_event_cb(screen, app_screen_deleted, LV_EVENT_DELETE, NULL)) {
+        lv_obj_delete(screen);
+        return false;
     }
-    style_screen(ui.page_root);
-    lv_obj_set_size(ui.page_root, LV_PCT(100), LV_PCT(100));
+
+    ui.app_screen = screen;
+    ui.page_root = page_root;
+    ui.on_event = cb;
+    ui.event_context = ctx;
+    style_screen(screen);
+    style_screen(page_root);
+    lv_obj_set_size(page_root, LV_PCT(100), LV_PCT(100));
     const jz_ui_state_t initial = {.battery_percent = -1};
     jz_ui_set_state(&initial);
 
@@ -764,4 +771,5 @@ void jz_ui_init(jz_ui_event_cb_t cb, void *ctx)
         }
     }
     lv_screen_load(ui.app_screen);
+    return ui.app_screen != NULL;
 }

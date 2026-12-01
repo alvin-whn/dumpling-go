@@ -62,8 +62,8 @@ typedef struct {
 
 typedef void (*jz_ui_event_cb_t)(jz_ui_event_t event, void *ctx);
 
-/** Start the UI on the default display with its lock held. Repeated calls update the callback. */
-void jz_ui_init(jz_ui_event_cb_t cb, void *ctx);
+/** Start the UI under the default display lock. False permits a retry. Repeated success updates the callback. */
+bool jz_ui_init(jz_ui_event_cb_t cb, void *ctx);
 
 /** Render under the display lock. String fields are NUL-terminated UTF-8 and copied as previews. */
 void jz_ui_set_state(const jz_ui_state_t *state);

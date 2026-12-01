@@ -8,17 +8,43 @@
 #include "lvgl.h"
 #include "jz_ui.h"
 
-enum { EDGE = 466, ACCEPT_X = 304, REJECT_X = 162, BUTTON_Y = 360, NO_EVENT = -1 };
+enum {
+    EDGE = 466, ACCEPT_X = 304, REJECT_X = 162, BUTTON_Y = 360, NO_EVENT = -1,
+    ENDURANCE_HOURS = 168, ROUNDS_PER_HOUR = 24, UPDATES_PER_ROUND = 5, TOUCH_ROUND_INTERVAL = 12,
+    DISPLAY_RESTARTS = 128, HOUR_MS = 3600000, TRANSCRIPT_BYTES = 512,
+};
+
+typedef struct {
+    lv_display_t *display;
+    lv_indev_t *input;
+} fixture_t;
 
 static uint16_t frame[EDGE * EDGE];
 static lv_point_t point;
 static lv_indev_state_t input_state;
 static int last_event = NO_EVENT;
+static unsigned event_count;
+static unsigned rendered_frames;
+static void *active_context = &last_event;
+static unsigned fail_object_create;
+
+lv_obj_t *__real_lv_obj_create(lv_obj_t *parent);
+
+lv_obj_t *__wrap_lv_obj_create(lv_obj_t *parent)
+{
+    if (fail_object_create && --fail_object_create == 0) {
+        return NULL;
+    }
+    return __real_lv_obj_create(parent);
+}
 
 static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     (void)area;
     (void)pixels;
+    if (lv_display_flush_is_last(display)) {
+        ++rendered_frames;
+    }
     lv_display_flush_ready(display);
 }
 
@@ -31,8 +57,9 @@ static void read_pointer(lv_indev_t *input, lv_indev_data_t *data)
 
 static void on_event(jz_ui_event_t event, void *context)
 {
-    assert(context == &last_event);
+    assert(context && context == active_context);
     last_event = event;
+    ++event_count;
 }
 
 static void tick(unsigned frames)
@@ -53,9 +80,11 @@ static void pointer_at(int x, int y, lv_indev_state_t state)
 static void tap(int x, int y, int expected)
 {
     last_event = NO_EVENT;
+    const unsigned previous_count = event_count;
     pointer_at(x, y, LV_INDEV_STATE_PRESSED);
     pointer_at(x, y, LV_INDEV_STATE_RELEASED);
     assert(last_event == expected);
+    assert(event_count == previous_count + (expected != NO_EVENT));
 }
 
 static lv_obj_t *find_label(lv_obj_t *root, const char *text, bool prefix)
@@ -211,9 +240,9 @@ static void repeat_cases(jz_ui_state_t *state)
     puts("Bounded UTF-8 and repeated updates, pairing changes and page recovery passed");
 }
 
-int main(int argc, char **argv)
+static fixture_t create_display(void)
 {
-    lv_init();
+    input_state = LV_INDEV_STATE_RELEASED;
     lv_display_t *display = lv_display_create(EDGE, EDGE);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display, frame, NULL, sizeof(frame), LV_DISPLAY_RENDER_MODE_DIRECT);
@@ -222,16 +251,274 @@ int main(int argc, char **argv)
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
     lv_indev_set_display(input, display);
     lv_indev_set_read_cb(input, read_pointer);
-    jz_ui_init(on_event, &last_event);
+    return (fixture_t){display, input};
+}
+
+static fixture_t open_display(void *context)
+{
+    fixture_t fixture = create_display();
+    active_context = context;
+    assert(jz_ui_init(on_event, context));
+    return fixture;
+}
+
+static void close_display(fixture_t fixture)
+{
+    const unsigned previous_count = event_count;
+    active_context = NULL;
+    lv_indev_delete(fixture.input);
+    lv_display_delete(fixture.display);
+    tick(120);
+    assert(event_count == previous_count);
+    assert(lv_display_get_default() == NULL);
+}
+
+static unsigned timer_count(void)
+{
+    unsigned count = 0;
+    for (lv_timer_t *timer = lv_timer_get_next(NULL); timer; timer = lv_timer_get_next(timer)) {
+        ++count;
+    }
+    return count;
+}
+
+static size_t free_heap(void)
+{
+    lv_mem_monitor_t memory;
+    lv_mem_monitor(&memory);
+    assert(lv_mem_test() == LV_RESULT_OK);
+    assert(memory.free_size > 8192);
+    return memory.free_size;
+}
+
+static fixture_t initialization_cases(void)
+{
+    assert(lv_display_get_default() == NULL);
+    assert(!jz_ui_init(on_event, NULL));
+
+    fixture_t fixture = create_display();
+    lv_obj_t *initial_screen = lv_screen_active();
+    // Exercise LVGL's screen-list allocation before measuring the rollback baseline.
+    lv_obj_t *scratch_screen = lv_obj_create(NULL);
+    assert(scratch_screen);
+    lv_obj_delete(scratch_screen);
+    const unsigned initial_timers = timer_count();
+    const size_t initial_heap = free_heap();
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+        fail_object_create = 1 + attempt % 2;
+        assert(!jz_ui_init(on_event, NULL));
+        assert(fail_object_create == 0 && lv_screen_active() == initial_screen);
+        assert(timer_count() == initial_timers && free_heap() == initial_heap);
+    }
+
+    active_context = &last_event;
+    assert(jz_ui_init(on_event, NULL));
+    lv_obj_t *new_screen = lv_screen_active();
+    assert(new_screen != initial_screen);
+    assert(jz_ui_init(on_event, active_context) && lv_screen_active() == new_screen);
+    puts("UI init missing-display failure, allocation rollback and retry passed");
+    return fixture;
+}
+
+static void make_transcript(char result[TRANSCRIPT_BYTES + 1], unsigned sequence, const char *text)
+{
+    size_t next = (size_t)snprintf(result, TRANSCRIPT_BYTES + 1, "%05u ", sequence);
+    const size_t length = strlen(text);
+    while (next + length <= TRANSCRIPT_BYTES - 2) {
+        memcpy(result + next, text, length);
+        next += length;
+    }
+    memset(result + next, ' ', TRANSCRIPT_BYTES - next);
+    if (sequence % 7 == 0) {
+        memcpy(result + TRANSCRIPT_BYTES - 2, "\xe6\x97", 2);
+    }
+    result[TRANSCRIPT_BYTES] = '\0';
+}
+
+static void check_excerpt(const char *original)
+{
+    char prefix[7];
+    memcpy(prefix, original, sizeof(prefix) - 1);
+    prefix[sizeof(prefix) - 1] = '\0';
+    lv_obj_t *label = find_label(lv_screen_active(), prefix, true);
+    assert(label && visible("全文见 iPhone"));
+    const char *value = lv_label_get_text(label);
+    const char *ellipsis = strstr(value, "…");
+    assert(ellipsis && strcmp(ellipsis, "…") == 0);
+    const size_t prefix_length = (size_t)(ellipsis - value);
+    assert(memcmp(value, original, prefix_length) == 0);
+    assert(((uint8_t)original[prefix_length] & 0xc0) != 0x80);
+}
+
+static void exercise_uptime(void)
+{
+    static const char *const translations[] = {
+        "Excuse me, how do I get to the train station? ",
+        "駅へはどうやって行きますか？",
+        "기차역까지 어떻게 가나요? ",
+    };
+    static const jz_ui_phase_t phases[UPDATES_PER_ROUND] = {
+        JZ_UI_PHASE_IDLE, JZ_UI_PHASE_RECORDING, JZ_UI_PHASE_PROCESSING, JZ_UI_PHASE_PLAYING, JZ_UI_PHASE_IDLE,
+    };
+    unsigned cookie = 0;
+    lv_tick_inc(UINT32_MAX - 500);
+    const uint32_t startup_tick = lv_tick_get();
+    fixture_t fixture = open_display(&cookie);
+    tick(125);
+    assert(lv_tick_get() < startup_tick);
+    assert(visible("开始") && lv_anim_count_running() == 0);
+    const unsigned awake_timers = timer_count();
+    const unsigned initial_frames = rendered_frames;
+    const unsigned initial_events = event_count;
+
+    jz_ui_state_t state = {.battery_percent = -1};
+    char original[TRANSCRIPT_BYTES + 1], translated[TRANSCRIPT_BYTES + 1];
+    size_t stable_heap = 0;
+    for (unsigned hour = 0; hour < ENDURANCE_HOURS; ++hour) {
+        for (unsigned loop = 0; loop < ROUNDS_PER_HOUR; ++loop) {
+            const unsigned round = hour * ROUNDS_PER_HOUR + loop;
+            state.page = JZ_UI_PAGE_CHAT;
+            state.language = (jz_ui_lang_t)(round % JZ_UI_LANG_COUNT);
+            state.connected = (round % 5 != 0);
+            state.battery_percent = (int8_t)(round % 101);
+            for (unsigned update = 0; update < UPDATES_PER_ROUND; ++update) {
+                const unsigned sequence = round * UPDATES_PER_ROUND + update;
+                make_transcript(original, sequence, "请问去车站怎么走？");
+                make_transcript(translated, sequence + ENDURANCE_HOURS * ROUNDS_PER_HOUR * UPDATES_PER_ROUND,
+                                translations[state.language]);
+                state.original = original;
+                state.translated = translated;
+                state.status = translated;
+                state.phase = phases[update];
+                jz_ui_set_state(&state);
+            }
+            check_excerpt(original);
+            if (round % 4 == 0) {
+                const unsigned previous_frames = rendered_frames;
+                tick(3);
+                assert(rendered_frames > previous_frames);
+            }
+
+            const bool touch_round = round % TOUCH_ROUND_INTERVAL == 0;
+            if (touch_round) {
+                pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_PRESSED);
+                last_event = NO_EVENT;
+            }
+            state.pairing_pending = true;
+            state.pairing_number = round;
+            ++state.pairing_token;
+            jz_ui_set_state(&state);
+            if (touch_round) {
+                pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_RELEASED);
+                assert(last_event == NO_EVENT);
+                pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_PRESSED);
+                ++state.pairing_token;
+                state.pairing_number += 1;
+                jz_ui_set_state(&state);
+                pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_RELEASED);
+                assert(last_event == NO_EVENT);
+                (void)free_heap();
+                if (round % (2 * TOUCH_ROUND_INTERVAL) == 0) {
+                    tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_PAIR_ACCEPT);
+                } else {
+                    tap(REJECT_X, BUTTON_Y, JZ_UI_EVT_PAIR_REJECT);
+                }
+            }
+            state.pairing_pending = false;
+            state.status = NULL;
+            state.page = JZ_UI_PAGE_SETTINGS;
+            jz_ui_set_state(&state);
+            state.page = JZ_UI_PAGE_HOME;
+            state.language = JZ_UI_LANG_EN;
+            state.connected = false;
+            state.battery_percent = -1;
+            jz_ui_set_state(&state);
+        }
+
+        lv_tick_inc(HOUR_MS);
+        tick(4);
+        assert(visible("开始") && timer_count() == awake_timers && lv_anim_count_running() == 0);
+        const size_t current_heap = free_heap();
+        if (hour == 3) {
+            stable_heap = current_heap;
+        } else if (hour > 3) {
+            // TLSF block layout can vary slightly with the most recent refresh.
+            assert(current_heap + 128 >= stable_heap);
+        }
+    }
+    close_display(fixture);
+    const unsigned rounds = ENDURANCE_HOURS * ROUNDS_PER_HOUR;
+    assert(event_count - initial_events == (rounds + TOUCH_ROUND_INTERVAL - 1) / TOUCH_ROUND_INTERVAL);
+    printf("Uptime: %d simulated hours, tick wrap, %u page changes, %u pairing rounds, %u UTF-8 updates, "
+           "%u rendered frames, %u touch callbacks\n",
+           ENDURANCE_HOURS, rounds * 3, rounds, rounds * UPDATES_PER_ROUND,
+           rendered_frames - initial_frames, event_count - initial_events);
+}
+
+static void exercise_display_restarts(void)
+{
+    unsigned cookies[DISPLAY_RESTARTS];
+    const unsigned idle_timers = timer_count();
+    const size_t idle_heap = free_heap();
+    const unsigned initial_events = event_count;
+    for (unsigned boot = 0; boot < DISPLAY_RESTARTS; ++boot) {
+        fixture_t fixture = open_display(&cookies[boot]);
+        tick(8);
+        assert(visible("ALVIN EDGE CLOUD"));
+        switch (boot % 4) {
+        case 0:
+            tick(115);
+            assert(visible("开始"));
+            tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_START);
+            break;
+        case 1:
+            tap(ACCEPT_X, BUTTON_Y, NO_EVENT);
+            tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_START);
+            break;
+        case 2: {
+            const jz_ui_state_t state = {
+                .battery_percent = -1, .pairing_pending = true, .pairing_number = 7, .pairing_token = boot,
+            };
+            pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_PRESSED);
+            jz_ui_set_state(&state);
+            last_event = NO_EVENT;
+            pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_RELEASED);
+            assert(visible("000007") && last_event == NO_EVENT);
+            tap(REJECT_X, BUTTON_Y, JZ_UI_EVT_PAIR_REJECT);
+            break;
+        }
+        default:
+            // Teardown before the first splash timer fires, including an active touch.
+            pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_PRESSED);
+            break;
+        }
+        close_display(fixture);
+        assert(timer_count() == idle_timers && lv_anim_count_running() == 0);
+        assert(free_heap() == idle_heap);
+    }
+    assert(event_count - initial_events == 3 * DISPLAY_RESTARTS / 4);
+    printf("Lifecycle: %d display restarts, teardown heap %zu bytes, %u timers, %u touch callbacks\n",
+           DISPLAY_RESTARTS, idle_heap, idle_timers, event_count - initial_events);
+}
+
+int main(int argc, char **argv)
+{
+    lv_init();
+    if (argc > 1 && strcmp(argv[1], "--endurance") == 0) {
+        exercise_uptime();
+        exercise_display_restarts();
+        lv_deinit();
+        return 0;
+    }
+
+    fixture_t fixture = initialization_cases();
     tick(16);
 
     jz_ui_state_t state = {.battery_percent = -1};
-    pairing_cases(&state, input, argc > 1 ? argv[1] : NULL);
+    pairing_cases(&state, fixture.input, argc > 1 ? argv[1] : NULL);
     repeat_cases(&state);
 
-    lv_indev_delete(input);
-    lv_display_delete(display);
-    tick(120);
+    close_display(fixture);
     lv_deinit();
     return 0;
 }
