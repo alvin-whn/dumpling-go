@@ -136,7 +136,7 @@ static void pairing_cases(jz_ui_state_t *state, lv_indev_t *input, const char *p
     last_event = NO_EVENT;
     pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_RELEASED);
     assert(last_event == NO_EVENT);
-    assert(visible("000007") && visible("号码相同才确认") && !visible("开始"));
+    assert(visible("000007") && visible("号码相同才确认") && !visible("开始对话"));
     if (preview) {
         save_pairing_preview(preview);
     }
@@ -184,7 +184,7 @@ static void pairing_cases(jz_ui_state_t *state, lv_indev_t *input, const char *p
     jz_ui_set_state(state);
     last_event = NO_EVENT;
     pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_RELEASED);
-    assert(last_event == NO_EVENT && !visible("100000") && visible("开始"));
+    assert(last_event == NO_EVENT && !visible("100000") && visible("开始对话"));
     tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_START);
 
     pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_PRESSED);
@@ -366,7 +366,7 @@ static void exercise_uptime(void)
     fixture_t fixture = open_display(&cookie);
     tick(125);
     assert(lv_tick_get() < startup_tick);
-    assert(visible("开始") && lv_anim_count_running() == 0);
+    assert(visible("开始对话") && lv_anim_count_running() == 0);
     const unsigned awake_timers = timer_count();
     const unsigned initial_frames = rendered_frames;
     const unsigned initial_events = event_count;
@@ -437,7 +437,7 @@ static void exercise_uptime(void)
 
         lv_tick_inc(HOUR_MS);
         tick(4);
-        assert(visible("开始") && timer_count() == awake_timers && lv_anim_count_running() == 0);
+        assert(visible("开始对话") && timer_count() == awake_timers && lv_anim_count_running() == 0);
         const size_t current_heap = free_heap();
         if (hour == 3) {
             stable_heap = current_heap;
@@ -468,7 +468,7 @@ static void exercise_display_restarts(void)
         switch (boot % 4) {
         case 0:
             tick(115);
-            assert(visible("开始"));
+            assert(visible("开始对话"));
             tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_START);
             break;
         case 1:

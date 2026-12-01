@@ -19,17 +19,20 @@ enum {
     PRODUCER_DISPLAY_MS = 900,
     MARK_DISPLAY_MS = 840,
     PAIRING_NUMBER_MAX = 999999,
-    INK = 0xFFF2DF,
-    MUTED = 0xA8AFBC,
-    DEEP = 0x10141B,
-    LINE = 0x30353E,
-    NAVY = 0x14344E,
-    BLUE = 0xADD6F6,
-    CINNABAR = 0xB9442C,
-    AMBER = 0xFFB061,
-    GREEN = 0x9FD5AF,
-    DARK_GREEN = 0x11291A,
-    DARK_RED = 0x56252A,
+    INK = 0xF4F7F5,
+    MUTED = 0xADB8B8,
+    SURFACE = 0x14191C,
+    CONTROL = 0x20282B,
+    TRACK = 0x111819,
+    LINE = 0x303B3D,
+    JADE = 0x39CEAD,
+    JADE_TEXT = 0x9AF0DB,
+    JADE_INK = 0x041F1A,
+    JADE_SURFACE = 0x132C29,
+    JADE_LINE = 0x2E5C52,
+    GOLD = 0xFFCD85,
+    CORAL = 0xFF9187,
+    CORAL_INK = 0x320C0C,
 };
 
 extern const uint8_t jz_mark_data[] asm("_binary_jz_mark_rgb565_start");
@@ -118,6 +121,14 @@ static void set_text(lv_obj_t *label, const char *text)
 {
     if (strcmp(lv_label_get_text(label), text) != 0) {
         lv_label_set_text(label, text);
+    }
+}
+
+static void set_text_color(lv_obj_t *object, uint32_t value)
+{
+    const lv_color_t color = lv_color_hex(value);
+    if (!lv_color_eq(lv_obj_get_style_text_color(object, LV_PART_MAIN), color)) {
+        lv_obj_set_style_text_color(object, color, 0);
     }
 }
 
@@ -262,11 +273,12 @@ static button_t button(lv_obj_t *parent, const char *text, jz_ui_event_t action,
     place(object, x, y, width, height);
     lv_obj_set_style_bg_color(object, lv_color_hex(fill), 0);
     lv_obj_set_style_bg_opa(object, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_opa(object, LV_OPA_70, LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(object, lv_color_hex(DEEP), LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(object, LV_OPA_80, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(object, lv_color_hex(SURFACE), LV_STATE_DISABLED);
     lv_obj_set_style_text_color(object, lv_color_hex(text_color), 0);
     lv_obj_set_style_text_color(object, lv_color_hex(MUTED), LV_STATE_DISABLED);
-    lv_obj_set_style_border_color(object, lv_color_hex(LINE), 0);
+    lv_obj_set_style_border_color(object, lv_color_hex(fill), 0);
+    lv_obj_set_style_border_color(object, lv_color_hex(LINE), LV_STATE_DISABLED);
     lv_obj_set_style_border_width(object, 1, 0);
     lv_obj_set_style_radius(object, height / 2, 0);
     lv_obj_add_event_cb(object, on_button_event, LV_EVENT_PRESSED, NULL);
@@ -280,69 +292,72 @@ static button_t button(lv_obj_t *parent, const char *text, jz_ui_event_t action,
     return (button_t){.object = object, .label = text_label};
 }
 
-static void add_mark(lv_obj_t *parent, int y, int size)
+static lv_obj_t *add_mark(lv_obj_t *parent, int y, int size)
 {
     lv_obj_t *object = lv_image_create(parent);
     lv_image_set_src(object, &jz_mark_image);
     lv_image_set_scale(object, size * LV_SCALE_NONE / MARK_SIZE);
     lv_obj_align(object, LV_ALIGN_TOP_MID, 0, y - (MARK_SIZE - size) / 2);
+    return object;
 }
 
 static void add_frame(lv_obj_t *screen)
 {
-    panel(screen, 9, 9, 448, 448, 0x000000, 0x222730, LV_RADIUS_CIRCLE);
+    panel(screen, 6, 6, 454, 454, 0x000000, 0x172321, LV_RADIUS_CIRCLE);
 }
 
 static void build_home(void)
 {
-    add_mark(ui.page_root, 66, 124);
-    center_label(ui.page_root, "饺子游", &jz_font_heading, INK, 195, 240);
-    lv_obj_t *name = center_label(ui.page_root, "DUMPLING GO", &jz_font_ui, AMBER, 235, 244);
-    lv_obj_set_style_text_letter_space(name, 3, 0);
+    add_mark(ui.page_root, 63, 119);
+    center_label(ui.page_root, "饺子游", &jz_font_heading, INK, 185, 244);
+    lv_obj_t *name = center_label(ui.page_root, "Dumpling Go", &jz_font_ui, MUTED, 224, 244);
+    lv_obj_set_style_text_letter_space(name, 1, 0);
+    panel(ui.page_root, 75, 258, 316, 60, TRACK, LINE, 30);
     for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
         ui.mode[i] = button(ui.page_root, languages[i].mode, languages[i].select_event,
-                            89 + i * 98, 273, 92, 49, DEEP, INK);
+                            79 + i * 103, 262, 102, 52, TRACK, INK);
     }
-    button(ui.page_root, "开始", JZ_UI_EVT_START, 129, 335, 208, 54, CINNABAR, INK);
-    button(ui.page_root, "设置", JZ_UI_EVT_OPEN_SETTINGS, 174, 398, 118, 40, DEEP, INK);
+    button(ui.page_root, "开始对话", JZ_UI_EVT_START, 113, 329, 240, 58, JADE, JADE_INK);
+    button(ui.page_root, "设置", JZ_UI_EVT_OPEN_SETTINGS, 171, 396, 124, 46, CONTROL, INK);
 }
 
 static lv_obj_t *caption(lv_obj_t *parent, const char *heading, int x, int y,
-                         int width, int height, uint32_t background, uint32_t color)
+                         int width, int height, bool translation)
 {
-    panel(parent, x, y, width, height, background, LINE, 17);
-    label(parent, heading, &jz_font_ui, color, LV_TEXT_ALIGN_LEFT, x + 14, y + 3, width - 28);
-    lv_obj_t *object = label(parent, "", &jz_font_body, INK, LV_TEXT_ALIGN_LEFT,
-                              x + 14, y + 31, width - 28);
-    lv_obj_set_height(object, height - 34);
+    panel(parent, x, y, width, height, translation ? JADE_SURFACE : SURFACE,
+          translation ? JADE_LINE : LINE, 22);
+    label(parent, heading, &jz_font_ui, translation ? JADE_TEXT : MUTED,
+          LV_TEXT_ALIGN_LEFT, x + 16, y + 7, width - 32);
+    lv_obj_t *object = label(parent, "", &jz_font_body, INK,
+                             LV_TEXT_ALIGN_LEFT, x + 16, y + 33, width - 32);
+    lv_obj_set_height(object, height - 39);
     return object;
 }
 
 static void build_chat(void)
 {
-    ui.title = center_label(ui.page_root, "", &jz_font_heading, INK, 58, 260);
-    ui.status = center_label(ui.page_root, "", &jz_font_body, MUTED, 95, 284);
-    lv_obj_set_height(ui.status, 30);
-    ui.original = caption(ui.page_root, "原文", 74, 128, 318, 64, DEEP, MUTED);
-    ui.translated = caption(ui.page_root, "译文", 64, 199, 338, 94, NAVY, BLUE);
-    ui.full_text_hint = center_label(ui.page_root, "全文见 iPhone", &jz_font_ui, AMBER, 296, 304);
-    ui.local = button(ui.page_root, "说中文", JZ_UI_EVT_SPEAK_LOCAL, 76, 327, 152, 54, CINNABAR, INK);
-    ui.other = button(ui.page_root, "说英语", JZ_UI_EVT_SPEAK_OTHER, 238, 327, 152, 54, NAVY, BLUE);
-    ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 102, 327, 262, 54, CINNABAR, INK);
-    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 134, 395, 92, 41, DEEP, INK);
-    ui.replay = button(ui.page_root, "重播", JZ_UI_EVT_REPLAY, 240, 395, 92, 41, DEEP, INK);
+    ui.title = center_label(ui.page_root, "", &jz_font_heading, INK, 53, 280);
+    ui.status = center_label(ui.page_root, "", &jz_font_ui, MUTED, 89, 309);
+    lv_obj_set_height(ui.status, 25);
+    ui.original = caption(ui.page_root, "原文", 71, 119, 324, 69, false);
+    ui.translated = caption(ui.page_root, "译文", 42, 195, 382, 101, true);
+    ui.full_text_hint = center_label(ui.page_root, "全文见 iPhone", &jz_font_ui, GOLD, 300, 304);
+    ui.local = button(ui.page_root, "说中文", JZ_UI_EVT_SPEAK_LOCAL, 74, 329, 154, 58, JADE, JADE_INK);
+    ui.other = button(ui.page_root, "说英语", JZ_UI_EVT_SPEAK_OTHER, 238, 329, 154, 58, JADE_SURFACE, JADE_TEXT);
+    ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 98, 329, 270, 58, CORAL, CORAL_INK);
+    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 128, 396, 99, 46, CONTROL, INK);
+    ui.replay = button(ui.page_root, "重播", JZ_UI_EVT_REPLAY, 239, 396, 99, 46, CONTROL, INK);
 }
 
 static void build_settings(void)
 {
-    center_label(ui.page_root, "设置与诊断", &jz_font_heading, INK, 67, 268);
-    ui.status = center_label(ui.page_root, "", &jz_font_body, MUTED, 109, 318);
-    lv_obj_set_height(ui.status, 30);
-    ui.mic_test = button(ui.page_root, "麦克风录播", JZ_UI_EVT_TEST_MIC, 101, 155, 264, 57, CINNABAR, INK);
-    ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 101, 155, 264, 57, CINNABAR, INK);
-    ui.tone_test = button(ui.page_root, "播放测试音", JZ_UI_EVT_TEST_TONE, 101, 227, 264, 57, NAVY, BLUE);
-    center_label(ui.page_root, "录播和测试音可离线使用", &jz_font_ui, MUTED, 300, 318);
-    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 158, 365, 150, 49, DEEP, INK);
+    center_label(ui.page_root, "设备自检", &jz_font_heading, INK, 77, 268);
+    ui.status = center_label(ui.page_root, "", &jz_font_ui, MUTED, 123, 318);
+    lv_obj_set_height(ui.status, 25);
+    ui.mic_test = button(ui.page_root, "麦克风录播", JZ_UI_EVT_TEST_MIC, 91, 172, 284, 63, JADE, JADE_INK);
+    ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 91, 172, 284, 63, CORAL, CORAL_INK);
+    ui.tone_test = button(ui.page_root, "播放测试音", JZ_UI_EVT_TEST_TONE, 91, 247, 284, 63, JADE_SURFACE, JADE_TEXT);
+    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 163, 373, 140, 52, CONTROL, INK);
 }
 
 static void build_page(jz_ui_page_t page)
@@ -350,7 +365,7 @@ static void build_page(jz_ui_page_t page)
     ui.armed_button = NULL;
     lv_obj_clean(ui.page_root);
     add_frame(ui.page_root);
-    ui.connection = center_label(ui.page_root, "", &jz_font_ui, MUTED, 30, 230);
+    ui.connection = center_label(ui.page_root, "", &jz_font_ui, MUTED, 29, 230);
 
     switch (page) {
     case JZ_UI_PAGE_CHAT:
@@ -372,15 +387,12 @@ static void render_connection(const jz_ui_state_t *state)
     char status[64];
     const char *link = state->connected ? "已连接" : "未连接";
     if (state->battery_percent >= 0 && state->battery_percent <= 100) {
-        snprintf(status, sizeof(status), "%s  ·  电量 %d%%", link, state->battery_percent);
+        snprintf(status, sizeof(status), "%s  ·  %d%%", link, state->battery_percent);
     } else {
         snprintf(status, sizeof(status), "%s  ·  电量未知", link);
     }
     set_text(ui.connection, status);
-    const lv_color_t color = lv_color_hex(state->connected ? GREEN : MUTED);
-    if (!lv_color_eq(lv_obj_get_style_text_color(ui.connection, LV_PART_MAIN), color)) {
-        lv_obj_set_style_text_color(ui.connection, color, 0);
-    }
+    set_text_color(ui.connection, state->connected ? JADE_TEXT : MUTED);
 }
 
 static uint32_t utf8_codepoint(const char *text, size_t *size)
@@ -431,7 +443,8 @@ static bool preview_fits(lv_obj_t *label, const char *text)
     const int32_t letter_space = lv_obj_get_style_text_letter_space(label, LV_PART_MAIN);
     const int32_t line_space = lv_obj_get_style_text_line_space(label, LV_PART_MAIN);
     lv_point_t extent;
-    lv_text_get_size(&extent, text, &jz_font_body, letter_space, line_space, width, LV_TEXT_FLAG_NONE);
+    const lv_font_t *font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+    lv_text_get_size(&extent, text, font, letter_space, line_space, width, LV_TEXT_FLAG_NONE);
     return extent.x <= width && extent.y <= height;
 }
 
@@ -475,6 +488,7 @@ static bool render_preview(lv_obj_t *object, const char *text, const char *empty
     }
 
     char preview[PREVIEW_BYTES + sizeof("…")] = {0};
+    const lv_font_t *font = lv_obj_get_style_text_font(object, LV_PART_MAIN);
     size_t offset = 0;
     bool missing_glyph = false;
     while (*text != '\0') {
@@ -486,7 +500,7 @@ static bool render_preview(lv_obj_t *object, const char *text, const char *empty
         if (codepoint == '\n' || codepoint == '\r' || codepoint == '\t') {
             display = " ";
             display_bytes = 1;
-        } else if (codepoint == 0xFFFD || !lv_font_get_glyph_dsc(&jz_font_body, &glyph, codepoint, 0) ||
+        } else if (codepoint == 0xFFFD || !lv_font_get_glyph_dsc(font, &glyph, codepoint, 0) ||
                    glyph.is_placeholder) {
             display = "□";
             display_bytes = sizeof("□") - 1;
@@ -524,6 +538,20 @@ static const char *chat_status(const jz_ui_state_t *state)
     }
 }
 
+static uint32_t status_color(jz_ui_phase_t phase)
+{
+    switch (phase) {
+    case JZ_UI_PHASE_RECORDING:
+        return CORAL;
+    case JZ_UI_PHASE_PROCESSING:
+        return GOLD;
+    case JZ_UI_PHASE_PLAYING:
+        return JADE_TEXT;
+    default:
+        return MUTED;
+    }
+}
+
 static void finish_boot(void);
 
 static void pairing_number_drawn(lv_event_t *event)
@@ -544,14 +572,14 @@ static bool build_pairing_page(void)
     lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
     add_frame(root);
     center_label(root, "蓝牙配对", &jz_font_heading, INK, 71, 280);
-    center_label(root, "请比对 iPhone 上的号码", &jz_font_body, MUTED, 122, 314);
-    panel(root, 100, 168, 266, 94, NAVY, LINE, 19);
-    ui.pairing.number = center_label(root, "", &jz_font_pairing, INK, 195, 266);
-    lv_obj_set_style_text_letter_space(ui.pairing.number, 7, 0);
+    center_label(root, "请比对 iPhone 上的号码", &jz_font_ui, MUTED, 122, 316);
+    panel(root, 89, 164, 288, 100, JADE_SURFACE, JADE_LINE, 25);
+    ui.pairing.number = center_label(root, "", &jz_font_pairing, INK, 193, 272);
+    lv_obj_set_style_text_letter_space(ui.pairing.number, 8, 0);
     lv_obj_add_event_cb(ui.pairing.number, pairing_number_drawn, LV_EVENT_DRAW_POST_END, NULL);
-    ui.pairing.instruction = center_label(root, "", &jz_font_body, AMBER, 279, 320);
-    button(root, "拒绝", JZ_UI_EVT_PAIR_REJECT, 101, 330, 122, 60, DARK_RED, INK);
-    ui.pairing.accept = button(root, "确认", JZ_UI_EVT_PAIR_ACCEPT, 243, 330, 122, 60, GREEN, DARK_GREEN).object;
+    ui.pairing.instruction = center_label(root, "", &jz_font_ui, MUTED, 283, 320);
+    button(root, "拒绝", JZ_UI_EVT_PAIR_REJECT, 101, 329, 122, 62, CONTROL, INK);
+    ui.pairing.accept = button(root, "确认", JZ_UI_EVT_PAIR_ACCEPT, 243, 329, 122, 62, JADE, JADE_INK).object;
     return true;
 }
 
@@ -597,6 +625,7 @@ static void sync_pairing(const jz_ui_state_t *state)
     lv_label_set_text_static(ui.pairing.number, ui.pairing.digits);
     lv_obj_invalidate(ui.pairing.number);
     set_text(ui.pairing.instruction, valid ? "号码相同才确认" : "配对号码无效");
+    set_text_color(ui.pairing.instruction, valid ? MUTED : CORAL);
     set_enabled(ui.pairing.accept, valid);
 }
 
@@ -621,6 +650,7 @@ void jz_ui_set_state(const jz_ui_state_t *state)
     case JZ_UI_PAGE_CHAT: {
         set_text(ui.title, languages[language].chat_title);
         render_preview(ui.status, chat_status(state), "");
+        set_text_color(ui.status, status_color(state->phase));
         const bool original_missing = render_preview(ui.original, state->original, "—");
         const bool translated_missing = render_preview(ui.translated, state->translated, "—");
         set_visible(ui.full_text_hint, original_missing || translated_missing);
@@ -634,7 +664,8 @@ void jz_ui_set_state(const jz_ui_state_t *state)
         break;
     }
     case JZ_UI_PAGE_SETTINGS:
-        render_preview(ui.status, state->status, "设备自检");
+        render_preview(ui.status, state->status, "可离线使用");
+        set_text_color(ui.status, status_color(state->phase));
         set_visible(ui.mic_test.object, !recording);
         set_visible(ui.stop.object, recording);
         set_enabled(ui.mic_test.object, idle);
@@ -645,9 +676,9 @@ void jz_ui_set_state(const jz_ui_state_t *state)
             for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
                 const bool selected = i == (unsigned)language;
                 lv_obj_t *mode = ui.mode[i].object;
-                lv_obj_set_style_bg_color(mode, lv_color_hex(selected ? NAVY : DEEP), 0);
-                lv_obj_set_style_border_color(mode, lv_color_hex(selected ? BLUE : LINE), 0);
-                lv_obj_set_style_text_color(mode, lv_color_hex(selected ? BLUE : INK), 0);
+                lv_obj_set_style_bg_color(mode, lv_color_hex(selected ? JADE_SURFACE : TRACK), 0);
+                lv_obj_set_style_border_color(mode, lv_color_hex(selected ? JADE : TRACK), 0);
+                set_text_color(mode, selected ? JADE_TEXT : INK);
             }
         }
         break;
@@ -693,16 +724,30 @@ static void app_screen_deleted(lv_event_t *event)
     memset(&ui, 0, sizeof(ui));
 }
 
+static void scale_boot_mark(void *object, int32_t scale)
+{
+    lv_image_set_scale(object, (uint32_t)scale);
+}
+
 static void show_boot_mark(lv_timer_t *timer)
 {
     lv_obj_clean(ui.splash);
     add_frame(ui.splash);
-    add_mark(ui.splash, 109, MARK_SIZE);
-    lv_obj_t *title = center_label(ui.splash, "饺子游", &jz_font_heading, INK, 298, 230);
-    lv_obj_fade_in(title, 230, 0);
-    lv_obj_t *subtitle = center_label(ui.splash, "DUMPLING GO", &jz_font_ui, AMBER, 340, 240);
-    lv_obj_set_style_text_letter_space(subtitle, 3, 0);
-    lv_obj_fade_in(subtitle, 230, 60);
+    lv_obj_t *mark = add_mark(ui.splash, 105, MARK_SIZE);
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, mark);
+    lv_anim_set_exec_cb(&animation, scale_boot_mark);
+    lv_anim_set_values(&animation, LV_SCALE_NONE - 29, LV_SCALE_NONE);
+    lv_anim_set_duration(&animation, 230);
+    lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
+    lv_anim_start(&animation);
+    lv_obj_fade_in(mark, 220, 0);
+    lv_obj_t *title = center_label(ui.splash, "饺子游", &jz_font_heading, INK, 289, 230);
+    lv_obj_fade_in(title, 200, 45);
+    lv_obj_t *subtitle = center_label(ui.splash, "Dumpling Go", &jz_font_ui, MUTED, 331, 240);
+    lv_obj_set_style_text_letter_space(subtitle, 1, 0);
+    lv_obj_fade_in(subtitle, 200, 95);
     lv_timer_set_cb(timer, boot_timer_finished);
     lv_timer_set_period(timer, MARK_DISPLAY_MS);
     lv_timer_reset(timer);
@@ -710,6 +755,7 @@ static void show_boot_mark(lv_timer_t *timer)
 
 static void show_producer(void)
 {
+    add_frame(ui.splash);
     lv_obj_t *emblem = lv_image_create(ui.splash);
     lv_image_set_src(emblem, &jz_producer_image);
     lv_obj_align(emblem, LV_ALIGN_TOP_MID, 0, 120);
