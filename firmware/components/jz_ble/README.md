@@ -33,6 +33,20 @@ Control 与音频每次操作传输一个 1 至 `min(ATT_MTU − 3, 244)` 字节
 - `jz_ble_send_control` 和 `jz_ble_send_audio` 将字节复制到本地发送队列。`ESP_OK` 表示本地队列接受，`ESP_ERR_TIMEOUT` 表示队列已满或上一条控制指示仍在途。调用方需要传入产生数据时对应的 `generation`，避免旧结果被发送给重连后的设备。
 - `JZ_BLE_EVENT_CONTROL_TX_DONE` 在收到 ATT 指示确认或发送失败后触发。旧代数的完成事件会被丢弃，调用方检测到代数变化后须清空自己的等待状态。仍在等待底层确认时，新的控制发送会返回 `ESP_ERR_TIMEOUT`。
 - BLE 栈短时资源不足时，固件限次重试队首包，保持原来的分片顺序。`JZ_BLE_EVENT_AUDIO_TX_FAILED` 在当前代数的音频最终未能交给 BLE 栈时触发，回调可读取失败的包。
-- `jz_ble_disconnect(generation)` 将断链请求交给 BLE host 任务，独立于音频发送队列。`ESP_OK` 表示本地受理。调用方通过链路快照确认断开，期间可重复提交相同代数的请求。
+- `jz_ble_disconnect(generation)` 将断链请求交给 BLE host 任务，独立于音频发送队列。`ESP_OK` 表示请求已绑定到当前物理连接，订阅变化导致会话代数更新后仍会执行。协议栈或控制器暂忙时，每 500 ms 重试一次，最多重试六次。控制器接受断开以后，挂件最多等待 35 秒的 GAP 断开事件。超过重试次数或等待期限时重置 BLE host，期间暂停受保护收发。物理连接结束或 host 重置会清除旧请求，调用方通过链路快照确认断开。
 
 ESP-IDF 5.5.5 自带 NimBLE 从 `BLE_GAP_EVENT_PASSKEY_ACTION` 传递 `BLE_SM_IOACT_NUMCMP` 的六位比较值，设备的选择由 `ble_sm_inject_io` 提交。其 GATT CCCD 权限由独立的通知／指示安全标志控制，订阅可用于发起认证。 [NimBLE 安全管理实现](https://github.com/espressif/esp-nimble/blob/685675c0128deafdd201c9eb82e61d227364646c/nimble/host/src/ble_sm.c) · [NimBLE CCCD 权限](https://github.com/espressif/esp-nimble/blob/685675c0128deafdd201c9eb82e61d227364646c/nimble/host/src/ble_gatts.c)
+
+## 断线重连测试
+
+在仓库根目录编译生产传输代码与主机测试。测试通过虚拟时钟、固定队列和人工 GAP 事件复现 22 种路径，共 2,640 轮、2,880 条模拟物理连接。覆盖短时资源不足、配对拒绝及超时、重用连接句柄、旧代指示确认、反复订阅、丢失 GAP 断开事件、host reset 与广播重试。真实蓝牙射频、协议栈调度及 iPhone 系统提示需要硬件验证。
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -pedantic -DJZ_BLE_HOST_TEST \
+  -Ifirmware/components/jz_ble/tests -Ifirmware/components/jz_ble/include \
+  firmware/components/jz_ble/jz_ble.c firmware/components/jz_ble/tests/test_ble.c \
+  -o /tmp/dumpling-go-ble-test
+/tmp/dumpling-go-ble-test
+```
+
+单独运行 `/tmp/dumpling-go-ble-test disconnect-bounce` 可复现断链请求和退订重订交错的用例。`/tmp/dumpling-go-ble-test disconnect-bounce-busy` 会同时注入两次暂时性断链错误，验证无需上层重新提交即可按时恢复。`/tmp/dumpling-go-ble-test disconnect-stall` 验证重试上限、断开事件丢失，以及旧定时器回调在句柄复用和时钟回绕时的处理。

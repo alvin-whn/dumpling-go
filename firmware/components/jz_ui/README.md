@@ -24,12 +24,14 @@ python firmware/components/jz_ui/tools/make_assets.py /path/to/NotoSansCJKsc-Reg
 
 ## 宿主复测
 
-用 CMake、GCC 和 LVGL 9.5.0 源码运行无窗口复测。测试在内存中的 RGB565 帧缓冲里渲染固件界面，并模拟配对、按压、换号、退出和长文本更新。[LVGL 9.5.0 源码](https://github.com/lvgl/lvgl/releases/tag/v9.5.0)
+用 CMake、GCC 和 LVGL 9.5.0 源码运行无窗口复测。测试在内存中的 RGB565 帧缓冲里渲染固件界面，覆盖显示初始化失败后重试、配对、按压、换号、退出和长文本更新。[LVGL 9.5.0 源码](https://github.com/lvgl/lvgl/releases/tag/v9.5.0)
 
 ```text
 cmake -S firmware/components/jz_ui/tests/host -B /path/to/ui-host -DLVGL_SOURCE_DIR=/path/to/lvgl-9.5.0
 cmake --build /path/to/ui-host --parallel
 ctest --test-dir /path/to/ui-host --output-on-failure
 ```
+
+同一命令运行交互复测和长时压测。长时压测推进 168 小时 LVGL 虚拟时钟并跨过 32 位计时回绕，执行 12,096 次换页、4,032 次配对弹窗循环、20,160 次 512 字节 UTF-8 更新和 128 次显示销毁与重建。它检查实际出帧、重复触点、过期回调，以及显示销毁后堆和定时器是否回到基线。可使用 `ctest --test-dir /path/to/ui-host -R jz_ui_host_endurance -V` 查看压测统计。
 
 直接运行生成的 `jz_ui_host_test`，并传入输出文件路径，可额外保存一张使用号码 `000007` 的测试画面为 PPM。Windows 下可使用 MinGW GCC。遇到 Ninja 的 Unicode 路径错误时，可将源码和构建目录放在 ASCII 路径下复测。真机触控、屏幕和 iPhone 系统配对仍需要设备验证。

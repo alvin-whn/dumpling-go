@@ -69,8 +69,9 @@ esp_err_t jz_ble_get_link(jz_ble_link_t *link);
 esp_err_t jz_ble_send_control(uint32_t generation, const void *data, size_t len);
 esp_err_t jz_ble_send_audio(uint32_t generation, const void *data, size_t len);
 
-/* Request a disconnect on the host task without blocking. ESP_OK means accepted;
- * wait for a link change or retry if the current generation remains connected.
+/* Request a physical disconnect on the host task without blocking. ESP_OK means
+ * accepted for this peer, even if its generation changes because of a subscription.
+ * Wait for the peer to disconnect or retry using the current generation.
  */
 esp_err_t jz_ble_disconnect(uint32_t generation);
 

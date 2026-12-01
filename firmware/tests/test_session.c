@@ -6,6 +6,8 @@
 
 static struct {
     jz_ble_link_t link;
+    esp_err_t board_result;
+    esp_err_t ble_init_result;
     esp_err_t control_result;
     bool block_audio_once;
     esp_err_t stop_result;
@@ -15,6 +17,16 @@ static struct {
     unsigned disconnects;
     unsigned capture_stops;
     unsigned playback_starts;
+    unsigned playback_stops;
+    unsigned battery_reads;
+    unsigned board_starts;
+    unsigned ble_starts;
+    unsigned ui_starts;
+    unsigned ui_start_failures;
+    unsigned ui_renders;
+    bool ui_ready;
+    unsigned display_lock_failures;
+    unsigned startup_lock_attempts;
     unsigned pair_replies;
     bool pair_accepted;
     uint8_t control[JZ_WIRE_CONTROL_MAX];
@@ -25,7 +37,9 @@ static struct {
 esp_err_t jz_ble_init(jz_ble_event_callback_t callback, void *context)
 {
     assert(callback != NULL && context != NULL);
-    return ESP_OK;
+    assert(stub.ui_ready);
+    ++stub.ble_starts;
+    return stub.ble_init_result;
 }
 
 esp_err_t jz_ble_get_link(jz_ble_link_t *link)
@@ -73,8 +87,24 @@ esp_err_t jz_ble_confirm_pairing(uint32_t generation, uint32_t number, bool acce
     return ESP_OK;
 }
 
-esp_err_t jz_board_init(void) { return ESP_OK; }
-bool jz_board_display_lock(uint32_t timeout_ms) { (void)timeout_ms; return true; }
+esp_err_t jz_board_init(void)
+{
+    ++stub.board_starts;
+    return stub.board_result;
+}
+
+bool jz_board_display_lock(uint32_t timeout_ms)
+{
+    if (timeout_ms == STARTUP_DISPLAY_LOCK_MS) {
+        ++stub.startup_lock_attempts;
+        if (stub.display_lock_failures != 0) {
+            --stub.display_lock_failures;
+            host_now_ms += timeout_ms;
+            return false;
+        }
+    }
+    return true;
+}
 void jz_board_display_unlock(void) {}
 esp_err_t jz_board_display_set_brightness(uint8_t percent) { (void)percent; return ESP_OK; }
 esp_err_t jz_board_capture_start(void) { return ESP_OK; }
@@ -99,27 +129,60 @@ esp_err_t jz_board_playback_start(void)
     return ESP_OK;
 }
 
-esp_err_t jz_board_playback_stop(void) { return ESP_OK; }
+esp_err_t jz_board_playback_stop(void)
+{
+    ++stub.playback_stops;
+    return ESP_OK;
+}
 esp_err_t jz_board_playback_drain(void) { return ESP_OK; }
 esp_err_t jz_board_playback_set_volume(uint8_t percent) { (void)percent; return ESP_OK; }
-esp_err_t jz_board_battery_read(jz_board_battery_t *battery) { (void)battery; return ESP_OK; }
+esp_err_t jz_board_battery_read(jz_board_battery_t *battery)
+{
+    ++stub.battery_reads;
+    battery->percent = 65;
+    return ESP_OK;
+}
 esp_err_t jz_board_playback_write(const int16_t *samples, size_t count)
 {
     assert(samples != NULL && count == JZ_AUDIO_FRAME_SAMPLES);
     return ESP_OK;
 }
 
-void jz_ui_init(jz_ui_event_cb_t callback, void *ctx) { assert(callback != NULL && ctx != NULL); }
-void jz_ui_set_state(const jz_ui_state_t *state) { assert(state != NULL); }
+bool jz_ui_init(jz_ui_event_cb_t callback, void *ctx)
+{
+    assert(callback != NULL && ctx != NULL);
+    ++stub.ui_starts;
+    if (stub.ui_start_failures != 0) {
+        --stub.ui_start_failures;
+        return false;
+    }
+    stub.ui_ready = true;
+    return true;
+}
+
+void jz_ui_set_state(const jz_ui_state_t *state)
+{
+    assert(state != NULL);
+    ++stub.ui_renders;
+}
 
 static const uint8_t hello[] = { JZ_CMD_HELLO, JZ_WIRE_VERSION };
+
+static void reset_environment(void)
+{
+    memset(&stub, 0, sizeof(stub));
+    host_now_ms = 100;
+    host_nvs_result = ESP_OK;
+    host_nvs_calls = 0;
+    host_allocation_fails = false;
+    host_allocation_calls = 0;
+}
 
 static void reset(app_t *app)
 {
     static uint8_t audio[PLAY_FRAMES][JZ_AUDIO_FRAME_BYTES];
-    memset(&stub, 0, sizeof(stub));
+    reset_environment();
     memset(app, 0, sizeof(*app));
-    host_now_ms = 100;
     stub.link = (jz_ble_link_t){
         .connected = true,
         .encrypted = true,
@@ -135,6 +198,53 @@ static void reset(app_t *app)
     app->audio = audio;
     app->dim_at = host_now_ms + DIM_AFTER_MS;
     init_queues(app);
+}
+
+static void test_startup_endurance(void)
+{
+    enum { REPEATS = 100, CASES = 9 };
+
+    for (unsigned cycle = 0; cycle < REPEATS; ++cycle) {
+        for (unsigned scenario = 0; scenario < CASES; ++scenario) {
+            app_t app = {0};
+            reset_environment();
+            switch (scenario) {
+            case 1: stub.display_lock_failures = STARTUP_DISPLAY_ATTEMPTS - 1; break;
+            case 2: stub.display_lock_failures = STARTUP_DISPLAY_ATTEMPTS; break;
+            case 3: stub.board_result = ESP_FAIL; break;
+            case 4: host_allocation_fails = true; break;
+            case 5: host_nvs_result = ESP_FAIL; break;
+            case 6: stub.ble_init_result = ESP_FAIL; break;
+            case 7: stub.ui_start_failures = 1; break;
+            case 8: stub.ui_start_failures = STARTUP_DISPLAY_ATTEMPTS; break;
+            default: break;
+            }
+            bool ui_ready = scenario != 2 && scenario != 3 && scenario != 8;
+            assert(initialize_app(&app) == ui_ready);
+            assert(stub.board_starts == 1);
+            assert(stub.ui_ready == ui_ready);
+            if (scenario == 7) {
+                assert(stub.ui_starts == 2);
+            } else if (scenario == 8) {
+                assert(stub.ui_starts == STARTUP_DISPLAY_ATTEMPTS);
+            } else {
+                assert(stub.ui_starts == (unsigned)ui_ready);
+            }
+            assert(host_allocation_calls == (unsigned)ui_ready && host_nvs_calls == (unsigned)ui_ready);
+            assert(stub.ble_starts == (unsigned)(ui_ready && scenario != 5));
+            assert(app.ble_enabled == (ui_ready && scenario != 5 && scenario != 6));
+            if (scenario == 1 || scenario == 2) {
+                assert(stub.startup_lock_attempts == STARTUP_DISPLAY_ATTEMPTS);
+            }
+            if (ui_ready) {
+                assert(stub.ui_renders == 1 && app.ui.battery_percent == 65);
+                assert((app.audio == NULL) == (scenario == 4));
+                assert(strstr(host_health_log, "event=ready") != NULL);
+            }
+            free(app.audio);
+        }
+    }
+    printf("Application restart stress passed (%u starts across %u profiles).\n", REPEATS * CASES, CASES);
 }
 
 static void confirm(app_t *app, uint32_t generation, esp_err_t status)
@@ -542,6 +652,177 @@ static void test_vad_and_audio_stop(void)
     assert(app.mode == APP_IDLE && stub.capture_stops == 1 && stub.playback_starts == 0);
 }
 
+static void test_setup_ack_at_deadline(void)
+{
+    app_t app;
+    reset(&app);
+    app.link.connected = false;
+    service_events(&app);
+    host_now_ms = app.link_setup_until - 1;
+    receive_hello(&app, hello, sizeof(hello));
+    service_control(&app);
+    assert(app.control_pending == JZ_NOTIFY_HELLO);
+    host_now_ms = app.link_setup_until;
+    confirm(&app, stub.link.generation, ESP_OK);
+    assert(app.peer_ready && app.setup_timeouts == 0 && !app.link_restarting);
+}
+
+static void receive_control_event(app_t *app, const uint8_t *value, size_t length)
+{
+    const jz_ble_event_t event = {
+        .type = JZ_BLE_EVENT_CONTROL_RX,
+        .link = stub.link,
+        .data = value,
+        .len = length,
+    };
+    assert(ble_callback(&event, app));
+    service_events(app);
+}
+
+static void send_and_confirm_control(app_t *app, uint8_t opcode)
+{
+    service_control(app);
+    assert(app->control_pending == opcode && stub.control[0] == opcode);
+    confirm(app, stub.link.generation, ESP_OK);
+}
+
+static void stress_playback_turn(app_t *app)
+{
+    const uint16_t turn = app->turn;
+    uint8_t lengths[] = { JZ_CMD_RESULT_LENGTHS, 0, 0, 1, 0, 1, 0 };
+    uint8_t fragment[] = { JZ_CMD_TEXT_CHUNK, 0, 0, 0, 0, 0, 'A' };
+    uint8_t play[] = { JZ_CMD_PLAY_BEGIN, 0, 0, 1, 0 };
+    jz_wire_put_u16(lengths + 1, turn);
+    jz_wire_put_u16(fragment + 1, turn);
+    jz_wire_put_u16(play + 1, turn);
+    receive_control_event(app, lengths, sizeof(lengths));
+    receive_control_event(app, fragment, sizeof(fragment));
+    fragment[3] = 1;
+    receive_control_event(app, fragment, sizeof(fragment));
+    assert(app->text_ready);
+    receive_control_event(app, play, sizeof(play));
+    send_and_confirm_control(app, JZ_NOTIFY_PLAY_CREDIT);
+
+    uint8_t packet[JZ_WIRE_AUDIO_HEADER + JZ_AUDIO_FRAME_BYTES] = {0};
+    jz_wire_put_u16(packet, turn);
+    const size_t capacity = stub.link.max_value_len - JZ_WIRE_AUDIO_HEADER;
+    for (size_t offset = 0; offset < JZ_AUDIO_FRAME_BYTES; offset += capacity) {
+        packet[4] = (uint8_t)offset;
+        size_t count = JZ_AUDIO_FRAME_BYTES - offset;
+        const jz_ble_event_t event = {
+            .type = JZ_BLE_EVENT_AUDIO_RX,
+            .link = stub.link,
+            .data = packet,
+            .len = JZ_WIRE_AUDIO_HEADER + (count < capacity ? count : capacity),
+        };
+        assert(ble_callback(&event, app));
+        service_events(app);
+    }
+    assert(app->mode == APP_PLAY);
+    playback_step(app);
+    assert(app->mode == APP_IDLE && app->turn == 0 && app->replay == 1);
+    send_and_confirm_control(app, JZ_NOTIFY_DONE);
+}
+
+static void next_link_generation(void)
+{
+    stub.link.generation = stub.link.generation == UINT32_MAX ? 1 : stub.link.generation + 1;
+}
+
+static void test_mixed_operation_soak(void)
+{
+    enum { ROUNDS = 12000, LONG_IDLE_MS = 8 * 60 * 1000 };
+    app_t app;
+    reset(&app);
+    jz_ble_link_t good_link = stub.link;
+    stub.link = (jz_ble_link_t){ .generation = UINT32_MAX - 25 };
+    service_events(&app);
+    app.next_turn = UINT16_MAX - 25;
+    const int64_t started = (int64_t)UINT32_MAX - 1500;
+    host_now_ms = started;
+    bool turn_wrapped = false;
+
+    for (unsigned i = 0; i < ROUNDS; ++i) {
+        host_now_ms += LONG_IDLE_MS;
+        app_step(&app);
+        assert(app.dimmed && stub.battery_reads == i + 1);
+        display_active(&app);
+        assert(!app.dimmed);
+
+        const uint32_t previous_generation = stub.link.generation;
+        stub.link = good_link;
+        stub.link.generation = previous_generation;
+        next_link_generation();
+        if ((i & 4) != 0) {
+            stub.link.mtu = 247;
+            stub.link.max_value_len = 244;
+        }
+        receive_control_event(&app, hello, sizeof(hello));
+        service_control(&app);
+        assert(app.control_pending == JZ_NOTIFY_HELLO && !app.peer_ready);
+        confirm(&app, previous_generation, ESP_OK);
+        assert(!app.peer_ready);
+
+        if (i % 4 == 3) {
+            host_now_ms += INDICATION_TIMEOUT_MS;
+            service_control(&app);
+            service_control(&app);
+            assert(app.link_restarting && !app.peer_ready);
+        } else {
+            confirm(&app, stub.link.generation, ESP_OK);
+            assert(app.peer_ready);
+            if (i % 4 == 1) {
+                app.ui.page = JZ_UI_PAGE_SETTINGS;
+                on_touch(&app, JZ_UI_EVT_TEST_MIC);
+                capture_step(&app);
+                on_touch(&app, JZ_UI_EVT_STOP);
+                assert(app.mode == APP_PLAY && app.turn == 0);
+                playback_step(&app);
+                on_touch(&app, JZ_UI_EVT_TEST_TONE);
+                for (unsigned f = 0; f < TONE_FRAMES; ++f) {
+                    playback_step(&app);
+                }
+                assert(app.mode == APP_IDLE);
+            } else {
+                app.ui.page = JZ_UI_PAGE_CHAT;
+                on_touch(&app, JZ_UI_EVT_SPEAK_LOCAL);
+                assert(app.mode == APP_RECORD && app.turn != 0);
+                turn_wrapped |= app.turn == 1;
+                send_and_confirm_control(&app, JZ_NOTIFY_BEGIN);
+                capture_step(&app);
+                if (i % 4 == 0) {
+                    uint8_t credit[] = { JZ_CMD_UPLOAD_CREDIT, 0, 0, 2, 0 };
+                    jz_wire_put_u16(credit + 1, app.turn);
+                    receive_control_event(&app, credit, sizeof(credit));
+                    capture_step(&app);
+                    on_touch(&app, JZ_UI_EVT_STOP);
+                    for (unsigned step = 0; app.mode == APP_UPLOAD && step < 3; ++step) {
+                        upload_step(&app);
+                    }
+                    assert(app.mode == APP_WAIT_RESULT);
+                    send_and_confirm_control(&app, JZ_NOTIFY_CAPTURE_END);
+                    stress_playback_turn(&app);
+                }
+            }
+        }
+
+        uint32_t generation = stub.link.generation;
+        next_link_generation();
+        stub.link = (jz_ble_link_t){ .generation = stub.link.generation };
+        confirm(&app, generation, ESP_OK);
+        assert(app.mode == APP_IDLE && app.turn == 0 && !app.peer_ready);
+        assert(app.control_pending == 0 && app.control_count == 0 && !app.link_restarting);
+    }
+
+    assert(turn_wrapped);
+    assert(stub.capture_stops == ROUNDS * 3 / 4);
+    assert(stub.playback_starts == ROUNDS * 3 / 4 && stub.playback_stops == stub.playback_starts);
+    assert(stub.disconnects == ROUNDS / 4 && app.link_recoveries == ROUNDS / 4);
+    printf("Mixed soak passed (%u reconnect cycles, %u capture and %u playback operations, "
+           "%lld virtual minutes).\n", ROUNDS, stub.capture_stops, stub.playback_starts,
+           (long long)((host_now_ms - started) / 60000));
+}
+
 int main(void)
 {
     test_handshake();
@@ -557,6 +838,9 @@ int main(void)
     test_transcript_and_download_bounds();
     test_playback_and_replay();
     test_vad_and_audio_stop();
+    test_setup_ack_at_deadline();
+    test_startup_endurance();
+    test_mixed_operation_soak();
     puts("Firmware flow regressions passed");
     return 0;
 }

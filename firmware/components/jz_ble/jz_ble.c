@@ -3,6 +3,9 @@
 
 #include <string.h>
 
+#ifdef JZ_BLE_HOST_TEST
+#include "jz_ble_test_platform.h"
+#else
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -14,6 +17,7 @@
 #include "sdkconfig.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#endif
 
 #if !defined(CONFIG_BT_NIMBLE_SECURITY_ENABLE) || !defined(CONFIG_BT_NIMBLE_SM_SC) || \
     defined(CONFIG_BT_NIMBLE_SM_SC_DEBUG_KEYS)
@@ -31,7 +35,10 @@
 #define PAIR_START_TIMEOUT_MS 30000
 #define PAIR_CONFIRMATION_MS 26000
 #define PAIR_FINISH_TIMEOUT_MS 8000
-#define PAIR_DISCONNECT_RETRY_MS 500
+#define DISCONNECT_RETRY_MS 500
+#define DISCONNECT_RETRY_LIMIT 6
+/* BLE link supervision permits up to 32 seconds. Allow a further 3 seconds. */
+#define DISCONNECT_WATCHDOG_MS 35000
 #define PAIR_NUMBER_MAX 999999u
 #define SECURE_KEY_SIZE 16
 
@@ -63,7 +70,7 @@ static portMUX_TYPE state_lock = portMUX_INITIALIZER_UNLOCKED;
 static jz_ble_link_t link_state;
 static bool initialized;
 static uint32_t control_generation;
-static uint32_t disconnect_generation;
+static bool disconnect_requested;
 static uint32_t pairing_generation;
 static uint32_t pairing_number;
 static pairing_decision_t pairing_decision;
@@ -72,6 +79,10 @@ static pairing_decision_t pairing_decision;
 static uint16_t peer_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint32_t indication_generation;
 static bool termination_started;
+static bool termination_backing_off;
+static bool termination_reset_requested;
+static unsigned termination_retries;
+static ble_npl_time_t termination_deadline;
 static bool pairing_started;
 static bool pairing_confirmed;
 static bool pairing_failed;
@@ -93,6 +104,7 @@ static TaskHandle_t tx_scheduler;
 static struct ble_npl_event tx_event;
 static struct ble_npl_callout tx_retry;
 static struct ble_npl_callout adv_retry;
+static struct ble_npl_callout disconnect_timer;
 static struct ble_npl_callout pair_retry;
 static struct ble_npl_callout pair_timeout;
 
@@ -100,6 +112,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *context);
 static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
                        struct ble_gatt_access_ctxt *context, void *arg);
 static void request_pairing(struct ble_npl_event *event);
+static void finish_disconnect(esp_err_t status);
 void ble_store_config_init(void);
 
 static const struct ble_gatt_chr_def characteristics[] = {
@@ -168,6 +181,14 @@ static bool emit(jz_ble_event_type_t type, esp_err_t status, const void *data, s
     return event_callback(&event, event_context);
 }
 
+static bool disconnect_pending(void)
+{
+    portENTER_CRITICAL(&state_lock);
+    bool pending = disconnect_requested;
+    portEXIT_CRITICAL(&state_lock);
+    return pending;
+}
+
 static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
                        struct ble_gatt_access_ctxt *context, void *arg)
 {
@@ -191,6 +212,9 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
     }
     if (!link.authenticated) {
         return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
+    if (disconnect_pending()) {
+        return BLE_ATT_ERR_UNLIKELY;
     }
 
     uint16_t len = OS_MBUF_PKTLEN(context->om);
@@ -250,7 +274,7 @@ static esp_err_t enqueue_tx(uint32_t generation, bool control, const void *data,
     esp_err_t result = ESP_OK;
     if (!link_state.connected || link_state.generation != generation || !link_state.encrypted ||
         !link_state.authenticated ||
-        disconnect_generation == generation ||
+        disconnect_requested ||
         !(control ? link_state.control_subscribed : link_state.audio_subscribed)) {
         result = ESP_ERR_INVALID_STATE;
     } else if (len > link_state.max_value_len) {
@@ -292,7 +316,9 @@ esp_err_t jz_ble_disconnect(uint32_t generation)
     portENTER_CRITICAL(&state_lock);
     bool current = link_state.connected && link_state.generation == generation;
     if (current) {
-        disconnect_generation = generation;
+        /* The generation authorizes the request. Once accepted it belongs to
+           the physical peer and survives a subscription-only generation change. */
+        disconnect_requested = true;
     }
     portEXIT_CRITICAL(&state_lock);
     if (!current) {
@@ -311,7 +337,8 @@ esp_err_t jz_ble_confirm_pairing(uint32_t generation, uint32_t number, bool acce
     portENTER_CRITICAL(&state_lock);
     bool matching = link_state.connected && link_state.generation == generation &&
                     pairing_generation == generation && pairing_number == number;
-    bool queue = matching && link_state.pairing_pending && pairing_decision == PAIR_NO_DECISION;
+    bool queue = matching && !disconnect_requested && link_state.pairing_pending &&
+                 pairing_decision == PAIR_NO_DECISION;
     bool duplicate = matching && pairing_decision == decision;
     if (queue) {
         pairing_decision = decision;
@@ -368,7 +395,7 @@ static void fail_pairing(esp_err_t status)
     if (was_ready) {
         link_state.generation = next_generation(link_state.generation);
     }
-    disconnect_generation = link_state.generation;
+    disconnect_requested = true;
     portEXIT_CRITICAL(&state_lock);
     emit(JZ_BLE_EVENT_LINK_CHANGED, status, NULL, 0);
     xTaskNotifyGive(tx_scheduler);
@@ -377,7 +404,7 @@ static void fail_pairing(esp_err_t status)
 static bool apply_pairing_decision(bool expired)
 {
     portENTER_CRITICAL(&state_lock);
-    bool current = link_state.connected && link_state.pairing_pending &&
+    bool current = link_state.connected && !disconnect_requested && link_state.pairing_pending &&
                    pairing_generation == link_state.generation && pairing_number == link_state.pairing_number;
     pairing_decision_t decision = expired ? PAIR_REJECTED : pairing_decision;
     bool apply = current && decision != PAIR_NO_DECISION;
@@ -414,9 +441,7 @@ static bool apply_pairing_decision(bool expired)
 static void pairing_timed_out(struct ble_npl_event *event)
 {
     (void)event;
-    if (pairing_failed) {
-        xTaskNotifyGive(tx_scheduler);
-    } else if (!apply_pairing_decision(true)) {
+    if (!pairing_failed && !apply_pairing_decision(true)) {
         jz_ble_link_t link;
         jz_ble_get_link(&link);
         if (link.connected && !link.authenticated) {
@@ -451,35 +476,78 @@ static int send_to_peer(const tx_request_t *request, const jz_ble_link_t *link)
     return rc;
 }
 
+static bool arm_disconnect_timer(uint32_t duration_ms)
+{
+    ble_npl_time_t interval = ble_npl_time_ms_to_ticks32(duration_ms);
+    termination_deadline = ble_npl_time_get() + interval;
+    return ble_npl_callout_reset(&disconnect_timer, interval) == BLE_NPL_OK;
+}
+
+static void reset_after_disconnect_failure(int status)
+{
+    ESP_LOGW(TAG, "Disconnect failed (%d). Resynchronizing BLE host", status);
+    termination_reset_requested = true;
+    termination_backing_off = false;
+    termination_started = true;
+    emit(JZ_BLE_EVENT_LINK_CHANGED, tx_status(status), NULL, 0);
+    ble_hs_sched_reset(status);
+}
+
 static bool process_disconnect_request(void)
 {
-    portENTER_CRITICAL(&state_lock);
-    uint32_t requested = disconnect_generation;
-    if (requested != link_state.generation || !link_state.connected) {
-        disconnect_generation = 0;
-        requested = 0;
+    if (termination_backing_off) {
+        return true;
     }
-    portEXIT_CRITICAL(&state_lock);
-    if (termination_started || requested == 0) {
+    if (termination_started || !disconnect_pending()) {
         return termination_started;
     }
 
     int rc = ble_gap_terminate(peer_handle, BLE_ERR_REM_USER_CONN_TERM);
     if (rc == 0 || rc == BLE_HS_EALREADY) {
         termination_started = true;
+        if (!arm_disconnect_timer(DISCONNECT_WATCHDOG_MS)) {
+            reset_after_disconnect_failure(BLE_HS_ETIMEOUT);
+        }
+        return true;
+    }
+    if (rc == BLE_HS_ENOTCONN) {
+        finish_disconnect(ESP_OK);
         return true;
     }
 
-    ESP_LOGW(TAG, "Could not request disconnect (%d)", rc);
-    if (pairing_failed) {
-        ble_npl_callout_reset(&pair_timeout, ble_npl_time_ms_to_ticks32(PAIR_DISCONNECT_RETRY_MS));
+    bool retryable = temporarily_busy(rc) || rc == BLE_HS_HCI_ERR(BLE_ERR_CTLR_BUSY) ||
+                     rc == BLE_HS_HCI_ERR(BLE_ERR_MEM_CAPACITY);
+    if (retryable && termination_retries < DISCONNECT_RETRY_LIMIT && arm_disconnect_timer(DISCONNECT_RETRY_MS)) {
+        ++termination_retries;
+        termination_backing_off = true;
         return true;
     }
-    portENTER_CRITICAL(&state_lock);
-    disconnect_generation = 0;
-    portEXIT_CRITICAL(&state_lock);
-    emit(JZ_BLE_EVENT_LINK_CHANGED, tx_status(rc), NULL, 0);
-    return false;
+
+    reset_after_disconnect_failure(rc);
+    return true;
+}
+
+static void disconnect_timer_expired(struct ble_npl_event *event)
+{
+    (void)event;
+    if (termination_reset_requested || !(termination_started || termination_backing_off) || !disconnect_pending()) {
+        return;
+    }
+    /* Stop removes queued events, but an in-flight timer callback can post the
+       reused event again. Only act when this physical peer's deadline expires. */
+    ble_npl_time_t remaining = termination_deadline - ble_npl_time_get();
+    if (remaining != 0 && remaining <= INT32_MAX) {
+        if (ble_npl_callout_reset(&disconnect_timer, remaining) != BLE_NPL_OK) {
+            reset_after_disconnect_failure(BLE_HS_ETIMEOUT);
+        }
+        return;
+    }
+    if (termination_started) {
+        reset_after_disconnect_failure(BLE_HS_ETIMEOUT);
+        return;
+    }
+    termination_backing_off = false;
+    process_disconnect_request();
 }
 
 static void drain_tx(struct ble_npl_event *event)
@@ -494,6 +562,9 @@ static void drain_tx(struct ble_npl_event *event)
     }
     tx_request_t request;
     for (int index = 0; index < TX_BATCH_SIZE && xQueuePeek(tx_queue, &request, 0) == pdPASS; ++index) {
+        if (disconnect_pending()) {
+            break;
+        }
         jz_ble_link_t link;
         jz_ble_get_link(&link);
         bool current = link.connected && link.generation == request.generation;
@@ -535,7 +606,8 @@ static void retry_tx(struct ble_npl_event *event)
 static void advertise(struct ble_npl_event *event)
 {
     (void)event;
-    if (peer_handle != BLE_HS_CONN_HANDLE_NONE || !ble_hs_synced() || ble_gap_adv_active()) {
+    if (peer_handle != BLE_HS_CONN_HANDLE_NONE || termination_reset_requested ||
+        !ble_hs_synced() || ble_gap_adv_active()) {
         return;
     }
 
@@ -580,6 +652,9 @@ static void disconnect_link(esp_err_t status)
 {
     peer_handle = BLE_HS_CONN_HANDLE_NONE;
     termination_started = false;
+    termination_backing_off = false;
+    termination_retries = 0;
+    termination_deadline = 0;
     pairing_started = false;
     pairing_confirmed = false;
     pairing_failed = false;
@@ -587,6 +662,7 @@ static void disconnect_link(esp_err_t status)
     pair_retry_count = 0;
     ble_npl_callout_stop(&pair_retry);
     ble_npl_callout_stop(&pair_timeout);
+    ble_npl_callout_stop(&disconnect_timer);
     ble_npl_callout_stop(&tx_retry);
     tx_backing_off = false;
     tx_retry_count = 0;
@@ -596,7 +672,7 @@ static void disconnect_link(esp_err_t status)
         .generation = was_connected ? next_generation(link_state.generation) : link_state.generation,
     };
     control_generation = 0;
-    disconnect_generation = 0;
+    disconnect_requested = false;
     pairing_generation = 0;
     pairing_number = 0;
     pairing_decision = PAIR_NO_DECISION;
@@ -604,6 +680,16 @@ static void disconnect_link(esp_err_t status)
     xTaskNotifyGive(tx_scheduler);
     if (was_connected) {
         emit(JZ_BLE_EVENT_LINK_CHANGED, status, NULL, 0);
+    }
+}
+
+static void finish_disconnect(esp_err_t status)
+{
+    bool back_off = pairing_failed;
+    disconnect_link(status);
+    if (!back_off ||
+        ble_npl_callout_reset(&adv_retry, ble_npl_time_ms_to_ticks32(ADV_RETRY_MS)) != BLE_NPL_OK) {
+        advertise(NULL);
     }
 }
 
@@ -650,7 +736,7 @@ static void request_pairing(struct ble_npl_event *event)
     jz_ble_link_t link;
     jz_ble_get_link(&link);
     if (!link.connected || !link.control_subscribed || link.authenticated ||
-        pairing_started || pairing_failed || termination_started) {
+        pairing_started || pairing_failed || termination_started || disconnect_pending()) {
         return;
     }
     int rc = ble_gap_security_initiate(peer_handle);
@@ -682,7 +768,7 @@ static void show_comparison(const struct ble_gap_event *event)
     }
     uint32_t number = event->passkey.params.numcmp;
     portENTER_CRITICAL(&state_lock);
-    bool valid = number <= PAIR_NUMBER_MAX && pairing_generation == 0 && disconnect_generation == 0;
+    bool valid = number <= PAIR_NUMBER_MAX && pairing_generation == 0 && !disconnect_requested;
     if (valid) {
         pairing_generation = link_state.generation;
         pairing_number = number;
@@ -733,12 +819,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *context)
         break;
     case BLE_GAP_EVENT_DISCONNECT:
         if (event->disconnect.conn.conn_handle == peer_handle) {
-            bool back_off = pairing_failed;
-            disconnect_link(ESP_OK);
-            if (!back_off ||
-                ble_npl_callout_reset(&adv_retry, ble_npl_time_ms_to_ticks32(ADV_RETRY_MS)) != BLE_NPL_OK) {
-                advertise(NULL);
-            }
+            finish_disconnect(ESP_OK);
         }
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
@@ -829,6 +910,7 @@ static void host_reset(int reason)
 
 static void host_sync(void)
 {
+    termination_reset_requested = false;
     advertise(NULL);
 }
 
@@ -891,6 +973,7 @@ esp_err_t jz_ble_init(jz_ble_event_callback_t callback, void *context)
     } timers[] = {
         {&tx_retry, retry_tx},
         {&adv_retry, advertise},
+        {&disconnect_timer, disconnect_timer_expired},
         {&pair_retry, request_pairing},
         {&pair_timeout, pairing_timed_out},
     };

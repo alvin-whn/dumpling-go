@@ -4,6 +4,7 @@
 /* Compile the production main task on a host with deterministic time and queues. */
 #include <assert.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,6 +87,10 @@ static inline unsigned ulTaskNotifyTake(int clear, unsigned wait)
 
 static int64_t host_now_ms;
 static char host_health_log[512];
+static esp_err_t host_nvs_result;
+static unsigned host_nvs_calls;
+static bool host_allocation_fails;
+static unsigned host_allocation_calls;
 
 static inline int64_t esp_timer_get_time(void)
 {
@@ -113,7 +118,8 @@ static inline const char *esp_err_to_name(esp_err_t result)
 
 static inline esp_err_t nvs_flash_init(void)
 {
-    return ESP_OK;
+    ++host_nvs_calls;
+    return host_nvs_result;
 }
 
 static inline int esp_reset_reason(void) { return 1; }
@@ -131,5 +137,6 @@ static inline const host_app_desc_t *esp_app_get_description(void)
 static inline void *heap_caps_malloc(size_t size, unsigned caps)
 {
     (void)caps;
-    return malloc(size);
+    ++host_allocation_calls;
+    return host_allocation_fails ? NULL : malloc(size);
 }

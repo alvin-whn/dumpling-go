@@ -31,6 +31,10 @@ add_executable(jz_ui_host_test
 )
 target_include_directories(jz_ui_host_test PRIVATE "${UI_COMPONENT}/include")
 target_link_libraries(jz_ui_host_test PRIVATE lvgl::lvgl)
+target_link_options(jz_ui_host_test PRIVATE "LINKER:--wrap=lv_obj_create")
 
 enable_testing()
 add_test(NAME jz_ui_host_test COMMAND jz_ui_host_test)
+add_test(NAME jz_ui_host_endurance COMMAND jz_ui_host_test --endurance)
+set_tests_properties(jz_ui_host_test PROPERTIES TIMEOUT 30)
+set_tests_properties(jz_ui_host_endurance PROPERTIES TIMEOUT 90)

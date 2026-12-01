@@ -76,6 +76,16 @@ static uint8_t speaker_volume = AUDIO_DEFAULT_VOLUME;
 static bool playback_pending;
 static TickType_t playback_last_write;
 
+static esp_err_t add_battery_device(void)
+{
+    const i2c_device_config_t config = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = AXP2101_ADDRESS,
+        .scl_speed_hz = 100000,
+    };
+    return i2c_master_bus_add_device(bsp_i2c_get_handle(), &config, &battery_device);
+}
+
 esp_err_t jz_board_init(void)
 {
     if (board_init_result != ESP_ERR_NOT_FINISHED) {
@@ -90,12 +100,7 @@ esp_err_t jz_board_init(void)
         return ESP_FAIL;
     }
 
-    const i2c_device_config_t pmic_config = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = AXP2101_ADDRESS,
-        .scl_speed_hz = 100000,
-    };
-    esp_err_t err = i2c_master_bus_add_device(bsp_i2c_get_handle(), &pmic_config, &battery_device);
+    esp_err_t err = add_battery_device();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Battery telemetry unavailable: %s", esp_err_to_name(err));
     }
@@ -368,8 +373,16 @@ esp_err_t jz_board_battery_read(jz_board_battery_t *battery)
         return ESP_ERR_INVALID_ARG;
     }
     *battery = (jz_board_battery_t){ .percent = -1 };
-    if (battery_device == NULL) {
+    if (board_init_result != ESP_OK) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (battery_device == NULL) {
+        // A transient allocation failure during startup must not disable
+        // telemetry permanently. This also leaves display and audio usable.
+        esp_err_t err = add_battery_device();
+        if (err != ESP_OK) {
+            return err;
+        }
     }
 
     // Read the same AXP2101 registers as the Waveshare 01_AXP2101 example.

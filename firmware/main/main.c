@@ -35,6 +35,8 @@ enum {
     TOUCH_QUEUE_DEPTH = 8,
     UPLOAD_BUDGET = 16,
     OUTBOX_DEPTH = 8,
+    STARTUP_DISPLAY_ATTEMPTS = 3,
+    STARTUP_DISPLAY_LOCK_MS = 1000,
     PAIRING_RESPONSE_MS = 25000,
     LINK_SETUP_MS = 60000,
     IDLE_BRIGHTNESS = 18,
@@ -1176,12 +1178,12 @@ static bool ble_callback(const jz_ble_event_t *event, void *context)
 static void service_events(app_t *app)
 {
     sync_link(app);
-    service_link_setup_deadline(app);
-    service_pairing(app);
     control_completion_t completion;
     if (xQueueReceive(app->control_completions, &completion, 0) == pdTRUE) {
         complete_control(app, &completion);
     }
+    service_link_setup_deadline(app);
+    service_pairing(app);
     audio_failure_t failure;
     if (xQueueReceive(app->audio_failures, &failure, 0) == pdTRUE &&
         failure.generation == app->link.generation && app->turn != 0 && failure.turn == app->turn) {
@@ -1257,50 +1259,64 @@ static void init_queues(app_t *app)
     app->audio_failures = xQueueCreateStatic(1, sizeof(audio_failure_t), failure_bytes, &failure_storage);
 }
 
-void app_main(void)
+static bool start_ui(app_t *app)
 {
-    static app_t app = {
-        .ui = {
-            .battery_percent = -1,
-            .status = "等待 iPhone 连接",
-        },
-        .ui_dirty = true,
-    };
+    for (unsigned attempt = 0; attempt < STARTUP_DISPLAY_ATTEMPTS; ++attempt) {
+        if (jz_board_display_lock(STARTUP_DISPLAY_LOCK_MS)) {
+            bool ready = jz_ui_init(ui_callback, app);
+            jz_board_display_unlock();
+            if (ready) {
+                return true;
+            }
+        }
+    }
+    ESP_LOGE(TAG, "Could not initialize the round-screen UI");
+    return false;
+}
 
+static bool initialize_app(app_t *app)
+{
     esp_err_t err = jz_board_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "1.75C board startup failed: %s", esp_err_to_name(err));
-        return;
+        return false;
     }
-    init_queues(&app);
-    app.audio = heap_caps_malloc(PLAY_FRAMES * JZ_AUDIO_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (app.audio == NULL) {
-        show_status(&app, "音频内存不足");
+    init_queues(app);
+    app->ui.battery_percent = -1;
+    show_status(app, "等待 iPhone 连接");
+    // Pairing callbacks require a live main task and a working display.
+    if (!start_ui(app)) {
+        return false;
+    }
+    app->audio = heap_caps_malloc(PLAY_FRAMES * JZ_AUDIO_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (app->audio == NULL) {
+        show_status(app, "音频内存不足");
     }
     err = nvs_flash_init();
     if (err == ESP_OK) {
-        err = jz_ble_init(ble_callback, &app);
+        err = jz_ble_init(ble_callback, app);
     }
-    app.ble_enabled = err == ESP_OK;
-    if (!app.ble_enabled) {
+    app->ble_enabled = err == ESP_OK;
+    if (!app->ble_enabled) {
         ESP_LOGE(TAG, "BLE startup failed: %s", esp_err_to_name(err));
-        show_status(&app, "蓝牙启动失败");
+        show_status(app, "蓝牙启动失败");
     }
 
-    if (jz_board_display_lock(UINT32_MAX)) {
-        jz_ui_init(ui_callback, &app);
-        jz_board_display_unlock();
-    } else {
-        ESP_LOGE(TAG, "Could not acquire the display lock");
-        return;
-    }
     jz_board_display_set_brightness(ACTIVE_BRIGHTNESS);
     jz_board_playback_set_volume(55);
-    display_active(&app);
-    battery_update(&app);
-    render(&app);
-    log_health(&app, "ready");
+    display_active(app);
+    battery_update(app);
+    render(app);
+    log_health(app, "ready");
+    return true;
+}
 
+void app_main(void)
+{
+    static app_t app;
+    if (!initialize_app(&app)) {
+        return;
+    }
     while (true) {
         const bool audio_running = app.mode == APP_RECORD || app.mode == APP_PLAY || app.mode == APP_TONE;
         const bool events_pending = uxQueueMessagesWaiting(app.ble_events) || uxQueueMessagesWaiting(app.touches);
