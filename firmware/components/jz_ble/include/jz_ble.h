@@ -23,11 +23,14 @@ extern "C" {
 typedef struct {
     bool connected;
     bool encrypted;
+    bool authenticated;
+    bool pairing_pending;
     bool control_subscribed;
     bool audio_subscribed;
     uint16_t mtu;
     uint16_t max_value_len;
     uint32_t generation; /* Changes on connect, disconnect, or loss of full readiness. */
+    uint32_t pairing_number; /* Display as six digits, valid when pairing_pending. */
 } jz_ble_link_t;
 
 typedef enum {
@@ -70,6 +73,13 @@ esp_err_t jz_ble_send_audio(uint32_t generation, const void *data, size_t len);
  * wait for a link change or retry if the current generation remains connected.
  */
 esp_err_t jz_ble_disconnect(uint32_t generation);
+
+/* Submit a user's choice for the Numeric Comparison challenge shown on the device.
+ * Pass the generation and number from the displayed snapshot. ESP_OK means the
+ * decision is queued, or the same decision was already submitted for that challenge.
+ * Wait for LINK_CHANGED and authenticated before exchanging protected data.
+ */
+esp_err_t jz_ble_confirm_pairing(uint32_t generation, uint32_t number, bool accepted);
 
 #ifdef __cplusplus
 }

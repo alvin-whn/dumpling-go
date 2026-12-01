@@ -15,6 +15,8 @@ static struct {
     unsigned disconnects;
     unsigned capture_stops;
     unsigned playback_starts;
+    unsigned pair_replies;
+    bool pair_accepted;
     uint8_t control[JZ_WIRE_CONTROL_MAX];
     uint8_t audio[JZ_BLE_MAX_VALUE_LEN];
     size_t audio_length;
@@ -60,6 +62,14 @@ esp_err_t jz_ble_disconnect(uint32_t generation)
 {
     assert(generation == stub.link.generation);
     ++stub.disconnects;
+    return ESP_OK;
+}
+
+esp_err_t jz_ble_confirm_pairing(uint32_t generation, uint32_t number, bool accepted)
+{
+    assert(stub.link.pairing_pending && generation == stub.link.generation && number == stub.link.pairing_number);
+    ++stub.pair_replies;
+    stub.pair_accepted = accepted;
     return ESP_OK;
 }
 
@@ -113,6 +123,7 @@ static void reset(app_t *app)
     stub.link = (jz_ble_link_t){
         .connected = true,
         .encrypted = true,
+        .authenticated = true,
         .control_subscribed = true,
         .audio_subscribed = true,
         .mtu = 23,
@@ -159,6 +170,96 @@ static void test_handshake(void)
     assert(!app.peer_ready && app.control_pending == JZ_NOTIFY_HELLO);
     confirm(&app, 1, ESP_OK);
     assert(app.peer_ready && !app.hello_pending && app.control_deadline == 0);
+}
+
+static void test_pairing_checks_displayed_challenge(void)
+{
+    app_t app;
+    reset(&app);
+    stub.link.authenticated = false;
+    stub.link.pairing_pending = true;
+    stub.link.pairing_number = 7;
+    service_events(&app);
+    receive_hello(&app, hello, sizeof(hello));
+    assert(!app.peer_ready && app.control_count == 0);
+    render(&app);
+    assert(app.ui.pairing_pending && app.ui.pairing_number == 7 && app.ui.pairing_token == 1);
+
+    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, &app);
+    stub.link.pairing_number = 42;
+    service_events(&app);
+    assert(stub.pair_replies == 0);
+    render(&app);
+    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, &app);
+    ++stub.link.generation;
+    service_events(&app);
+    assert(stub.pair_replies == 0);
+
+    render(&app);
+    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, &app);
+    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, &app);
+    service_events(&app);
+    assert(stub.pair_replies == 1 && stub.pair_accepted && !app.peer_ready);
+    render(&app);
+    assert(!app.ui.pairing_pending);
+
+    stub.link.pairing_pending = false;
+    stub.link.authenticated = true;
+    service_events(&app);
+    receive_hello(&app, hello, sizeof(hello));
+    service_control(&app);
+    confirm(&app, stub.link.generation, ESP_OK);
+    assert(app.peer_ready);
+}
+
+static void test_pairing_timeout_and_redacted_health(void)
+{
+    app_t app;
+    reset(&app);
+    stub.link.authenticated = false;
+    stub.link.pairing_pending = true;
+    stub.link.pairing_number = 913256;
+    app.mode = APP_PLAY;
+    service_events(&app);
+    render(&app);
+    assert(!app.ui.pairing_pending);
+
+    host_now_ms += PAIRING_RESPONSE_MS;
+    service_events(&app);
+    assert(stub.pair_replies == 1 && !stub.pair_accepted && app.pairing_timeouts == 1);
+    assert(app.mode == APP_PLAY);
+
+    strcpy(app.transcript[0].value, "private test transcript");
+    app.text_ready = true;
+    log_health(&app, "settings");
+    assert(strstr(host_health_log, "event=settings") != NULL);
+    assert(strstr(host_health_log, "pair_timeouts=1") != NULL);
+    assert(strstr(host_health_log, "913256") == NULL);
+    assert(strstr(host_health_log, "private test transcript") == NULL);
+}
+
+static void test_unfinished_setup_releases_link(void)
+{
+    app_t app;
+    reset(&app);
+    app.link.connected = false;
+    app.link.generation = 0;
+    service_events(&app);
+    assert(app.link_setup_until == host_now_ms + LINK_SETUP_MS);
+    host_now_ms += LINK_SETUP_MS;
+    service_events(&app);
+    service_control(&app);
+    assert(app.link_restarting && app.setup_timeouts == 1 && stub.disconnects == 1);
+
+    reset(&app);
+    app.link.connected = false;
+    service_events(&app);
+    receive_hello(&app, hello, sizeof(hello));
+    service_control(&app);
+    confirm(&app, 1, ESP_OK);
+    host_now_ms += LINK_SETUP_MS;
+    service_events(&app);
+    assert(app.peer_ready && !app.link_restarting && app.setup_timeouts == 0);
 }
 
 static void test_control_timeout_and_reconnect(void)
@@ -438,6 +539,9 @@ static void test_vad_and_audio_stop(void)
 int main(void)
 {
     test_handshake();
+    test_pairing_checks_displayed_challenge();
+    test_pairing_timeout_and_redacted_health();
+    test_unfinished_setup_releases_link();
     test_control_timeout_and_reconnect();
     test_disconnect_and_stale_packets();
     test_discard_only_interrupted_media();

@@ -9,6 +9,7 @@
 LV_FONT_DECLARE(jz_font_ui);
 LV_FONT_DECLARE(jz_font_heading);
 LV_FONT_DECLARE(jz_font_body);
+LV_FONT_DECLARE(jz_font_pairing);
 
 enum {
     DISPLAY_SIZE = 466,
@@ -17,6 +18,7 @@ enum {
     PREVIEW_BYTES = 512,
     PRODUCER_DISPLAY_MS = 900,
     MARK_DISPLAY_MS = 840,
+    PAIRING_NUMBER_MAX = 999999,
     INK = 0xFFF2DF,
     MUTED = 0xA8AFBC,
     DEEP = 0x10141B,
@@ -26,6 +28,8 @@ enum {
     CINNABAR = 0xB9442C,
     AMBER = 0xFFB061,
     GREEN = 0x9FD5AF,
+    DARK_GREEN = 0x11291A,
+    DARK_RED = 0x56252A,
 };
 
 extern const uint8_t jz_mark_data[] asm("_binary_jz_mark_rgb565_start");
@@ -80,6 +84,17 @@ static struct {
     lv_obj_t *page_root;
     lv_obj_t *splash;
     lv_timer_t *splash_timer;
+    struct {
+        lv_obj_t *root;
+        lv_obj_t *number;
+        lv_obj_t *instruction;
+        lv_obj_t *accept;
+        uint32_t code;
+        uint32_t token;
+        char digits[7];
+        bool pending;
+        bool number_drawn;
+    } pairing;
     lv_obj_t *armed_button;
     lv_obj_t *connection;
     lv_obj_t *title;
@@ -220,7 +235,10 @@ static void on_button_event(lv_event_t *event)
         return;
     }
 
-    const bool available = !ui.splash && !lv_obj_has_state(object, LV_STATE_DISABLED) &&
+    const lv_obj_t *interactive_page = ui.pairing.pending ? ui.pairing.root : ui.page_root;
+    const bool available = !ui.splash && lv_obj_get_parent(object) == interactive_page &&
+                           (object != ui.pairing.accept || ui.pairing.number_drawn) &&
+                           !lv_obj_has_state(object, LV_STATE_DISABLED) &&
                            !lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN);
     if (code == LV_EVENT_PRESSED) {
         ui.armed_button = available && inside_button(object, lv_event_get_indev(event)) ? object : NULL;
@@ -235,10 +253,10 @@ static void on_button_event(lv_event_t *event)
     }
 }
 
-static button_t button(const char *text, jz_ui_event_t action, int x, int y,
+static button_t button(lv_obj_t *parent, const char *text, jz_ui_event_t action, int x, int y,
                        int width, int height, uint32_t fill, uint32_t text_color)
 {
-    lv_obj_t *object = lv_button_create(ui.page_root);
+    lv_obj_t *object = lv_button_create(parent);
     lv_obj_remove_style_all(object);
     lv_obj_remove_flag(object, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_PRESS_LOCK);
     place(object, x, y, width, height);
@@ -282,11 +300,11 @@ static void build_home(void)
     lv_obj_t *name = center_label(ui.page_root, "DUMPLING GO", &jz_font_ui, AMBER, 235, 244);
     lv_obj_set_style_text_letter_space(name, 3, 0);
     for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
-        ui.mode[i] = button(languages[i].mode, languages[i].select_event,
+        ui.mode[i] = button(ui.page_root, languages[i].mode, languages[i].select_event,
                             89 + i * 98, 273, 92, 49, DEEP, INK);
     }
-    button("开始", JZ_UI_EVT_START, 129, 335, 208, 54, CINNABAR, INK);
-    button("设置", JZ_UI_EVT_OPEN_SETTINGS, 174, 398, 118, 40, DEEP, INK);
+    button(ui.page_root, "开始", JZ_UI_EVT_START, 129, 335, 208, 54, CINNABAR, INK);
+    button(ui.page_root, "设置", JZ_UI_EVT_OPEN_SETTINGS, 174, 398, 118, 40, DEEP, INK);
 }
 
 static lv_obj_t *caption(lv_obj_t *parent, const char *heading, int x, int y,
@@ -308,11 +326,11 @@ static void build_chat(void)
     ui.original = caption(ui.page_root, "原文", 74, 128, 318, 64, DEEP, MUTED);
     ui.translated = caption(ui.page_root, "译文", 64, 199, 338, 94, NAVY, BLUE);
     ui.full_text_hint = center_label(ui.page_root, "全文见 iPhone", &jz_font_ui, AMBER, 296, 304);
-    ui.local = button("说中文", JZ_UI_EVT_SPEAK_LOCAL, 76, 327, 152, 54, CINNABAR, INK);
-    ui.other = button("说英语", JZ_UI_EVT_SPEAK_OTHER, 238, 327, 152, 54, NAVY, BLUE);
-    ui.stop = button("结束录音", JZ_UI_EVT_STOP, 102, 327, 262, 54, CINNABAR, INK);
-    button("返回", JZ_UI_EVT_BACK, 134, 395, 92, 41, DEEP, INK);
-    ui.replay = button("重播", JZ_UI_EVT_REPLAY, 240, 395, 92, 41, DEEP, INK);
+    ui.local = button(ui.page_root, "说中文", JZ_UI_EVT_SPEAK_LOCAL, 76, 327, 152, 54, CINNABAR, INK);
+    ui.other = button(ui.page_root, "说英语", JZ_UI_EVT_SPEAK_OTHER, 238, 327, 152, 54, NAVY, BLUE);
+    ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 102, 327, 262, 54, CINNABAR, INK);
+    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 134, 395, 92, 41, DEEP, INK);
+    ui.replay = button(ui.page_root, "重播", JZ_UI_EVT_REPLAY, 240, 395, 92, 41, DEEP, INK);
 }
 
 static void build_settings(void)
@@ -320,11 +338,11 @@ static void build_settings(void)
     center_label(ui.page_root, "设置与诊断", &jz_font_heading, INK, 67, 268);
     ui.status = center_label(ui.page_root, "", &jz_font_body, MUTED, 109, 318);
     lv_obj_set_height(ui.status, 30);
-    ui.mic_test = button("麦克风录播", JZ_UI_EVT_TEST_MIC, 101, 155, 264, 57, CINNABAR, INK);
-    ui.stop = button("结束录音", JZ_UI_EVT_STOP, 101, 155, 264, 57, CINNABAR, INK);
-    ui.tone_test = button("播放测试音", JZ_UI_EVT_TEST_TONE, 101, 227, 264, 57, NAVY, BLUE);
+    ui.mic_test = button(ui.page_root, "麦克风录播", JZ_UI_EVT_TEST_MIC, 101, 155, 264, 57, CINNABAR, INK);
+    ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 101, 155, 264, 57, CINNABAR, INK);
+    ui.tone_test = button(ui.page_root, "播放测试音", JZ_UI_EVT_TEST_TONE, 101, 227, 264, 57, NAVY, BLUE);
     center_label(ui.page_root, "录播和测试音可离线使用", &jz_font_ui, MUTED, 300, 318);
-    button("返回", JZ_UI_EVT_BACK, 158, 365, 150, 49, DEEP, INK);
+    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 158, 365, 150, 49, DEEP, INK);
 }
 
 static void build_page(jz_ui_page_t page)
@@ -506,6 +524,82 @@ static const char *chat_status(const jz_ui_state_t *state)
     }
 }
 
+static void finish_boot(void);
+
+static void pairing_number_drawn(lv_event_t *event)
+{
+    (void)event;
+    ui.pairing.number_drawn = true;
+}
+
+static bool build_pairing_page(void)
+{
+    lv_obj_t *root = lv_obj_create(ui.app_screen);
+    if (!root) {
+        return false;
+    }
+    ui.pairing.root = root;
+    style_screen(root);
+    lv_obj_set_size(root, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
+    add_frame(root);
+    center_label(root, "蓝牙配对", &jz_font_heading, INK, 71, 280);
+    center_label(root, "请比对 iPhone 上的号码", &jz_font_body, MUTED, 122, 314);
+    panel(root, 100, 168, 266, 94, NAVY, LINE, 19);
+    ui.pairing.number = center_label(root, "", &jz_font_pairing, INK, 195, 266);
+    lv_obj_set_style_text_letter_space(ui.pairing.number, 7, 0);
+    lv_obj_add_event_cb(ui.pairing.number, pairing_number_drawn, LV_EVENT_DRAW_POST_END, NULL);
+    ui.pairing.instruction = center_label(root, "", &jz_font_body, AMBER, 279, 320);
+    button(root, "拒绝", JZ_UI_EVT_PAIR_REJECT, 101, 330, 122, 60, DARK_RED, INK);
+    ui.pairing.accept = button(root, "确认", JZ_UI_EVT_PAIR_ACCEPT, 243, 330, 122, 60, GREEN, DARK_GREEN).object;
+    return true;
+}
+
+static void sync_pairing(const jz_ui_state_t *state)
+{
+    if (!state->pairing_pending && !ui.pairing.pending) {
+        return;
+    }
+    if (state->pairing_pending && ui.pairing.root && state->pairing_number == ui.pairing.code &&
+        state->pairing_token == ui.pairing.token) {
+        return;
+    }
+
+    ui.armed_button = NULL;
+    wait_for_touch_release();
+    if (!state->pairing_pending) {
+        if (ui.pairing.root) {
+            lv_obj_delete(ui.pairing.root);
+        }
+        memset(&ui.pairing, 0, sizeof(ui.pairing));
+        set_visible(ui.page_root, true);
+        return;
+    }
+
+    if (ui.splash) {
+        finish_boot();
+    }
+    ui.pairing.pending = true;
+    ui.pairing.number_drawn = false;
+    set_visible(ui.page_root, false);
+    if (!ui.pairing.root && !build_pairing_page()) {
+        return;
+    }
+
+    const bool valid = state->pairing_number <= PAIRING_NUMBER_MAX;
+    ui.pairing.code = state->pairing_number;
+    ui.pairing.token = state->pairing_token;
+    if (valid) {
+        snprintf(ui.pairing.digits, sizeof(ui.pairing.digits), "%06lu", (unsigned long)state->pairing_number);
+    } else {
+        memcpy(ui.pairing.digits, "------", sizeof(ui.pairing.digits));
+    }
+    lv_label_set_text_static(ui.pairing.number, ui.pairing.digits);
+    lv_obj_invalidate(ui.pairing.number);
+    set_text(ui.pairing.instruction, valid ? "号码相同才确认" : "配对号码无效");
+    set_enabled(ui.pairing.accept, valid);
+}
+
 void jz_ui_set_state(const jz_ui_state_t *state)
 {
     if (state == NULL || ui.page_root == NULL) {
@@ -559,6 +653,7 @@ void jz_ui_set_state(const jz_ui_state_t *state)
         break;
     }
     ui.language = language;
+    sync_pairing(state);
 }
 
 static void stop_splash_timer(void)

@@ -4,6 +4,8 @@
 
 在挂件首页点「设置」，可在离线时运行「麦克风录播」和「播放测试音」。试录时可点「结束录音」。设备未能读取电量时显示「电量未知」。
 
+iPhone 发起蓝牙数字比对时，挂件显示六位配对号码，包括开头的零。只有两个屏幕上的号码相同时才点「确认」，号码不同则点「拒绝」。配对页会接管点按，等待旧触点抬起，配对结束后返回原页面。配对号码只保留在当前界面的内存中。
+
 ## 圆屏文字覆盖
 
 界面字和正文使用从 Noto Sans CJK SC 2.004 生成的静态子集。正文含 7,768 个码位，覆盖基本拉丁及常用符号、GB 2312 一级汉字、JIS X 0208 第一级汉字、常用平片假名和 KS X 1001 的 2,350 个韩文音节。汉字使用简中版本的字形。非覆盖字显示为 `□`，超出可见行数的文字用省略号截尾，两种情况都会提示「全文见 iPhone」。生僻汉字、日韩扩展字符和 Emoji 的完整显示依赖 iPhone。
@@ -19,3 +21,15 @@ python firmware/components/jz_ui/tools/make_assets.py /path/to/NotoSansCJKsc-Reg
 ```
 
 护符通过仓库的 [`assets/brand/jiaoziyou-mark.png`](../../../assets/brand/jiaoziyou-mark.png) 生成。`jz_producer-icon.png` 是已批准出品画面的 A 图标裁切，两项素材均按屏幕色彩格式转为 RGB565。品牌图稿及出品标识的权利由 ALVIN EDGE CLOUD 保留。字体衍生素材附 [SIL Open Font License 1.1](assets/OFL.txt)。
+
+## 宿主复测
+
+用 CMake、GCC 和 LVGL 9.5.0 源码运行无窗口复测。测试在内存中的 RGB565 帧缓冲里渲染固件界面，并模拟配对、按压、换号、退出和长文本更新。[LVGL 9.5.0 源码](https://github.com/lvgl/lvgl/releases/tag/v9.5.0)
+
+```text
+cmake -S firmware/components/jz_ui/tests/host -B /path/to/ui-host -DLVGL_SOURCE_DIR=/path/to/lvgl-9.5.0
+cmake --build /path/to/ui-host --parallel
+ctest --test-dir /path/to/ui-host --output-on-failure
+```
+
+直接运行生成的 `jz_ui_host_test`，并传入输出文件路径，可额外保存一张使用号码 `000007` 的测试画面为 PPM。Windows 下可使用 MinGW GCC。遇到 Ninja 的 Unicode 路径错误时，可将源码和构建目录放在 ASCII 路径下复测。真机触控、屏幕和 iPhone 系统配对仍需要设备验证。

@@ -13,16 +13,16 @@
 | Audio Up | `f1c5e400-10a7-41f1-8d4d-2d1dec5a1763` | 挂件 Notify |
 | Audio Down | `f1c5e400-10a7-41f1-8d4d-2d1dec5a1764` | 手机 Write Without Response |
 
-Device Info 为 `4a 5a 01 00 f4 00 01 00`，依次是 `JZ` 标识、传输主次版本 `1.0`、最大 GATT value `244 u16`、能力位图 `0x0001 u16`。能力位 0 表示控制和音频要求链路加密。实际 value 上限为 `min(ATT_MTU − 3, 244)`，默认 ATT MTU 23 时为 20 字节。
+Device Info 为 `4a 5a 01 00 f4 00 01 00`，依次是 `JZ` 标识、传输主次版本 `1.0`、最大 GATT value `244 u16`、能力位图 `0x0001 u16`。能力位 0 表示控制和音频要求链路加密。本固件还要求在挂件确认 LE Secure Connections Numeric Comparison，且链路通过认证并使用 128 位加密密钥。实际 value 上限为 `min(ATT_MTU − 3, 244)`，默认 ATT MTU 23 时为 20 字节。
 
 按以下顺序完成握手。
 
-1. 读取 Device Info，核对服务与版本。订阅 Control 和 Audio Up，等待两项订阅回调成功。Control 订阅使挂件发起加密。原型用 Just Works，可协商 LE Secure Connections，每次连接重新建立加密，挂件不保存绑定密钥。
-2. 对 Control 写入 `01 01`。iOS 若仍在完成系统配对，等待配对完成后重试。带确认写入成功只表示挂件收到该值并放入应用队列。
+1. 读取 Device Info，核对服务与版本。订阅 Control 和 Audio Up，等待两项订阅回调成功。Control 订阅会发起系统配对。比较 iPhone 系统提示和挂件显示的六位数字，匹配时在两端都确认。不匹配、超时或所用中心设备不支持数字比较时，本次连接会关闭。挂件不保存绑定密钥，每次物理重连都需要比较并确认数字。
+2. 对 Control 写入 `01 01`。如果系统仍在完成配对导致写入被拒绝，等用户确认配对后再重试。带确认写入成功只表示挂件收到该值并放入应用队列。
 3. 等待 `81 01 01 mm mm 80 3e 40 01`。`mm mm` 是应答当时的实际 GATT value 上限 `u16`，其后是 `16000 u16` 和 `320 u16`。收到应答后，手机可将连接标记为可用。没有待确认的握手或活动回合时，挂件对不支持的应用版本回 `87 01`。挂件收到 ATT 指示确认后才启用会话；控制发送在 5 秒无进展时触发断链恢复。
 4. 手机发送控制或音频时，按特征对应的 `maximumWriteValueLength(for:)` 与握手上限的较小值计算分片。控制写入逐条等待 `didWriteValueFor`，音频下行检查 `canSendWriteWithoutResponse`，并在 `peripheralIsReady(toSendWriteWithoutResponse:)` 中继续发送。
 
-断连后清空当句音频、分片、未完成的文字和流控状态。已完整显示的译文仍可查看，播报中断的当句不提供重播。重新连接要重新订阅和握手。如果已就绪的连接失去加密，或 Control 和 Audio Up 中任一个取消订阅，当前会话即失效。即使物理连接仍在，恢复订阅和加密后也要重新发送 HELLO。回合号从挂件发出的 `BEGIN` 取值。`0` 保留，回合号为 `u16`，挂件递增并在回绕时跳过 `0`。手机只处理当前会话与当前回合对应的消息。
+断连后清空当句音频、分片、未完成的文字和流控状态。已完整显示的译文仍可查看，播报中断的当句不提供重播。重新连接要重新订阅和握手。如果已就绪的连接失去认证或加密，或 Control 和 Audio Up 中任一个取消订阅，当前会话即失效。即使物理连接仍在，恢复链路后也要重新发送 HELLO。回合号从挂件发出的 `BEGIN` 取值。`0` 保留，回合号为 `u16`，挂件递增并在回绕时跳过 `0`。手机只处理当前会话与当前回合对应的消息。
 
 ## 控制消息
 
@@ -108,7 +108,7 @@ Audio Up 和 Audio Down 使用同一种分片结构，从字节 `0` 直接开始
 ## 用通用 GATT App 验证
 
 1. 扫描 `Dumpling Go` 并连接，读 Device Info，确认返回 `4a 5a 01 00 f4 00 01 00`。
-2. 打开 Control 的 Indicate，根据系统提示配对，再打开 Audio Up 的 Notify。在两项订阅均就绪后对 Control 使用带响应十六进制写入 `01 01`。默认 MTU 下应收到 `81 01 01 14 00 80 3e 40 01`。连接协商出其他 MTU 时，第 3–4 个零基字节随之变化。
+2. 打开 Control 的 Indicate，根据系统提示在两端确认相同的六位数字，再打开 Audio Up 的 Notify。在配对完成且两项订阅均就绪后对 Control 使用带响应十六进制写入 `01 01`。默认 MTU 下应收到 `81 01 01 14 00 80 3e 40 01`。连接协商出其他 MTU 时，第 3–4 个零基字节随之变化。
 3. 在挂件选择英语、点开始和「说中文」。例如首个回合为 `01 00` 时，Control 收到 `82 01 00 00 00`。此时写入 `02 01 00 58 02`，确认 Audio Up 出现分片。说一句短句后手动结束录音，等待 `83 01 00 <frame_count:u16>`。
 4. 按下列顺序向 Control 带响应写入硬编码测试文字。每一行是一笔独立写入。若 `BEGIN` 的回合号不是 `01 00`，替换每行偏移 `1–2` 的字节。
 
@@ -126,6 +126,6 @@ Audio Up 和 Audio Down 使用同一种分片结构，从字节 `0` 直接开始
 
 - 同时只处理一个半双工回合。挂件上行录音结束后等待翻译，播报期间停采。播报音频完整下载后才启动扬声器，长译文会增加等待时间。
 - 挂件开始录音后设 15 秒处理期限，实际录音最多 600 帧。停止录音后的剩余上传，以及接收播报的阶段，各采用 8 秒无进展时限和 60 秒总时限。成功排入上行队列或收到合法下行分片后，刷新无进展时限。等待结果有 30 秒预算，双语文字完成后还可等 15 秒接收播报起始命令。
-- 原型以 iPhone App 前台会话为目标。固件使用临时链路加密，未实现持久绑定、授权设备清单、应用层重传或后台语音会话。
+- 原型以 iPhone App 前台会话为目标。每条物理连接建立经认证的临时加密链路。当前未实现持久绑定、授权设备清单、应用层重传或后台语音会话。
 
 [Core Bluetooth 写入长度](https://developer.apple.com/documentation/corebluetooth/cbperipheral/maximumwritevaluelength(for:)) · [Core Bluetooth 无确认写入流控](https://developer.apple.com/documentation/corebluetooth/cbperipheral/cansendwritewithoutresponse)

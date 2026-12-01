@@ -3,13 +3,15 @@
 
 /* Compile the production main task on a host with deterministic time and queues. */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "esp_err.h"
 
-enum { pdFALSE = 0, pdTRUE = 1, MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2 };
+enum { pdFALSE = 0, pdTRUE = 1, MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2, MALLOC_CAP_INTERNAL = 4 };
 #define pdMS_TO_TICKS(ms) (ms)
 
 typedef void *TaskHandle_t;
@@ -83,6 +85,7 @@ static inline unsigned ulTaskNotifyTake(int clear, unsigned wait)
 }
 
 static int64_t host_now_ms;
+static char host_health_log[512];
 
 static inline int64_t esp_timer_get_time(void)
 {
@@ -91,8 +94,12 @@ static inline int64_t esp_timer_get_time(void)
 
 static inline void test_log(const char *tag, const char *format, ...)
 {
-    (void)tag;
-    (void)format;
+    if (strcmp(tag, "jz_health") == 0) {
+        va_list args;
+        va_start(args, format);
+        vsnprintf(host_health_log, sizeof(host_health_log), format, args);
+        va_end(args);
+    }
 }
 
 #define ESP_LOGI(...) test_log(__VA_ARGS__)
@@ -107,6 +114,18 @@ static inline const char *esp_err_to_name(esp_err_t result)
 static inline esp_err_t nvs_flash_init(void)
 {
     return ESP_OK;
+}
+
+static inline int esp_reset_reason(void) { return 1; }
+static inline size_t uxTaskGetStackHighWaterMark(TaskHandle_t task) { (void)task; return 4096; }
+static inline size_t heap_caps_get_free_size(unsigned caps) { (void)caps; return 1024; }
+static inline size_t heap_caps_get_minimum_free_size(unsigned caps) { (void)caps; return 512; }
+
+typedef struct { const char *version; } host_app_desc_t;
+static inline const host_app_desc_t *esp_app_get_description(void)
+{
+    static const host_app_desc_t mock = { .version = "test" };
+    return &mock;
 }
 
 static inline void *heap_caps_malloc(size_t size, unsigned caps)
