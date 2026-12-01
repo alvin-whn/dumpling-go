@@ -16,7 +16,6 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
@@ -39,7 +38,6 @@ interface BleListener {
 
 /** BLE work and listener callbacks are serialized on the Android main looper. */
 @SuppressLint("MissingPermission")
-@Suppress("DEPRECATION")
 class DumplingBle(
     context: Context,
     private val listener: BleListener,
@@ -356,13 +354,6 @@ class DumplingBle(
             callback(peer) { readDeviceInfo(characteristic.uuid, copy, status) }
         }
 
-        override fun onCharacteristicRead(peer: BluetoothGatt, characteristic: BluetoothGattCharacteristic,
-                                          status: Int) {
-            if (Build.VERSION.SDK_INT >= 33) return
-            val copy = characteristic.value?.copyOf() ?: ByteArray(0)
-            callback(peer) { readDeviceInfo(characteristic.uuid, copy, status) }
-        }
-
         override fun onDescriptorWrite(peer: BluetoothGatt, descriptor: BluetoothGattDescriptor,
                                       status: Int) = callback(peer) {
             val currentStage = stage
@@ -388,12 +379,6 @@ class DumplingBle(
         override fun onCharacteristicChanged(peer: BluetoothGatt, characteristic: BluetoothGattCharacteristic,
                                              value: ByteArray) {
             val copy = value.copyOf()
-            callback(peer) { readNotification(characteristic.uuid, copy) }
-        }
-
-        override fun onCharacteristicChanged(peer: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            if (Build.VERSION.SDK_INT >= 33) return
-            val copy = characteristic.value?.copyOf() ?: return
             callback(peer) { readNotification(characteristic.uuid, copy) }
         }
 
@@ -439,12 +424,7 @@ class DumplingBle(
                 fail("掛件缺少可用的通知特徵")
                 return
             }
-            val accepted = if (Build.VERSION.SDK_INT >= 33) {
-                peer.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
-            } else {
-                descriptor.value = value
-                peer.writeDescriptor(descriptor)
-            }
+            val accepted = peer.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
             if (!accepted) fail("無法啟用掛件通知")
         } catch (_: SecurityException) {
             fail("請授予附近裝置權限")
@@ -470,13 +450,7 @@ class DumplingBle(
         val kind = if (next.uuid == Wire.control) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         try {
-            val result = if (Build.VERSION.SDK_INT >= 33) peer.writeCharacteristic(characteristic, next.value, kind)
-            else {
-                characteristic.writeType = kind
-                characteristic.value = next.value
-                if (peer.writeCharacteristic(characteristic)) BluetoothStatusCodes.SUCCESS
-                else BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY
-            }
+            val result = peer.writeCharacteristic(characteristic, next.value, kind)
             if (result == BluetoothStatusCodes.SUCCESS) {
                 if (queued != null) writes.remove()
                 activeWrite = next

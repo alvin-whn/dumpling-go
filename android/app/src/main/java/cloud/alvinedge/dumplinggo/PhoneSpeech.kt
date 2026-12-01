@@ -121,9 +121,7 @@ class PhoneSpeech(context: Context) : Closeable {
         language: BleLanguage,
         alternate: BleLanguage?,
     ): Pair<BleLanguage, String> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            !SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
-        ) {
+        if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)) {
             throw PhoneSpeechException("這部手機未提供所需的離線語音辨識服務")
         }
 

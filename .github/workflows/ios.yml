@@ -43,7 +43,8 @@ jobs:
         shell: bash
         run: |
           xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
-          device=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))["devices"]; print(next(entry["udid"] for k in sorted(d, reverse=True) if ".iOS-" in k for entry in d[k] if entry["name"] == "iPhone 17" and entry["isAvailable"]))' "$RUNNER_TEMP/devices.json")
+          runtime=$(xcrun --sdk iphonesimulator --show-sdk-version | tr . -)
+          device=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))["devices"]; print(next(entry["udid"] for k in d if k.endswith(".iOS-" + sys.argv[2]) for entry in d[k] if entry["name"] == "iPhone 17" and entry["isAvailable"]))' "$RUNNER_TEMP/devices.json" "$runtime")
           xcrun simctl boot "$device"
           xcodebuild -project ios/DumplingGo.xcodeproj -scheme DumplingGo -configuration Debug \
             -destination "id=$device" -derivedDataPath "$RUNNER_TEMP/simulator" CODE_SIGNING_ALLOWED=NO build -quiet

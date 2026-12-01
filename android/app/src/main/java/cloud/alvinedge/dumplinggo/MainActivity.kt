@@ -19,6 +19,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -53,6 +54,10 @@ class MainActivity : Activity(), BleListener {
     private var original = ""
     private var result = ""
     private var resultLanguage = ""
+    private var googleResult = false
+    private var libre: LibreTranslation? = null
+    private var editedEndpoint = ""
+    private var showProviderDetails = false
     private var notice = ""
     private var bluetoothMessage = ""
     private var state = BleState.DISCONNECTED
@@ -81,6 +86,8 @@ class MainActivity : Activity(), BleListener {
         super.onCreate(savedInstanceState)
         val storedPair = getPreferences(MODE_PRIVATE).getString("pair", "EN")
         pair = BleLanguage.entries.firstOrNull { it.name == storedPair && it != BleLanguage.ZH } ?: BleLanguage.EN
+        editedEndpoint = getPreferences(MODE_PRIVATE).getString("relay_endpoint", "").orEmpty()
+        libre = editedEndpoint.takeIf(String::isNotBlank)?.let { runCatching { LibreTranslation(it) }.getOrNull() }
         page = if (savedInstanceState?.getBoolean("devices") == true) Page.DEVICE else Page.TRANSLATE
         speech = PhoneSpeech(this)
         bluetooth = DumplingBle(this, this, enableAutomaticDirection = PhoneSpeech.supportsAutomaticDirection(this))
@@ -97,7 +104,7 @@ class MainActivity : Activity(), BleListener {
             clipToPadding = false
         }
         content = stack().apply { setPadding(dp(20), dp(15), dp(20), dp(22)) }
-        scroll.addView(content, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(content, FrameLayout.LayoutParams(-1, -2))
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         tabs = row().apply {
             setPadding(dp(14), dp(7), dp(14), dp(7))
@@ -230,6 +237,8 @@ class MainActivity : Activity(), BleListener {
                 getPreferences(MODE_PRIVATE).edit().putString("pair", pair.name).apply()
                 original = ""
                 result = ""
+                googleResult = false
+                resultLanguage = ""
                 notice = ""
                 refresh()
             }, index == 0)
@@ -273,16 +282,25 @@ class MainActivity : Activity(), BleListener {
         val answer = caption(result.ifBlank { "译文将显示在这里" }, 23f, if (result.isBlank()) muted else text)
         if (result.isNotBlank()) answer.setTextIsSelectable(true)
         append(resultCard, answer, 6)
+        if (result.isNotBlank() && googleResult) {
+            val attribution = ImageView(this).apply {
+                setImageResource(R.drawable.google_translate_attribution)
+                contentDescription = getString(R.string.google_translation_attribution_description)
+                scaleType = ImageView.ScaleType.FIT_START
+            }
+            resultCard.addView(attribution, LinearLayout.LayoutParams(dp(176), dp(16)).apply { topMargin = dp(8) })
+        }
         append(content, resultCard)
         val controls = row()
         addSegment(controls, action("调换方向", enabled = !busy) {
             reverse = !reverse
             original = ""
             result = ""
+            googleResult = false
             resultLanguage = ""
             refresh()
         }, true)
-        addSegment(controls, action("翻译文字", prominent = true, enabled = !busy) { translateInput(source, target) })
+        addSegment(controls, action(getString(R.string.google_translation_action), prominent = true, enabled = !busy) { translateInput(source, target) })
         append(content, controls)
         addNotice()
         append(content, action("准备离线语言包", enabled = !busy) { prepareModels() }, 8)
@@ -317,11 +335,76 @@ class MainActivity : Activity(), BleListener {
         if (state == BleState.READY) {
             append(content, caption("先准备语言包，再在挂件上开始说话。", 15f, muted), 12)
         }
+        renderProvider()
         addNotice()
         val credit = card()
         append(credit, caption("ALVIN EDGE CLOUD 出品", 16f, strong = true), 0)
         append(credit, caption("Copyright © 2026 ALVIN EDGE CLOUD. All Rights Reserved.", 13f, muted), 5)
         append(content, credit, 22)
+    }
+
+    private fun renderProvider() {
+        val provider = card()
+        append(provider, caption("译文回传", 19f, strong = true), 0)
+        val summary = if (libre == null) "端上译文仅显示在手机上。" else "已启用自建服务，手机会发送识别后的原文。"
+        append(provider, caption(summary, 15f, muted), 5)
+        append(provider, action(if (showProviderDetails) "收起服务设置" else "翻译服务与隐私") {
+            showProviderDetails = !showProviderDetails
+            refresh()
+        }, 9)
+        if (showProviderDetails) {
+            append(provider, caption("可启用兼容 LibreTranslate 的自建 HTTPS 服务，将译文和播报回传挂件。录音仍在手机上识别。", 14f, muted), 9)
+            val endpoint = EditText(this).apply {
+                contentDescription = "自建翻译服务地址"
+                hint = "https://translate.example.com"
+                setSingleLine()
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+                filters = arrayOf(InputFilter.LengthFilter(1_000))
+                setText(editedEndpoint)
+                setTextColor(this@MainActivity.text)
+                setHintTextColor(muted)
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                        if (!rebuilding) editedEndpoint = s?.toString().orEmpty()
+                    }
+                    override fun afterTextChanged(s: Editable?) = Unit
+                })
+            }
+            append(provider, endpoint, 6)
+            append(provider, action("验证并启用回传", enabled = !busy) { enableRelay() }, 8)
+            if (libre != null) append(provider, action("停用回传", enabled = !busy && activeTurn == null) {
+                libre = null
+                editedEndpoint = ""
+                getPreferences(MODE_PRIVATE).edit().remove("relay_endpoint").apply()
+                showNotice("已改为手机端离线翻译。")
+                refresh()
+            }, 7)
+            append(provider, caption(getString(R.string.google_translation_disclosure), 13f, muted), 12)
+            append(provider, caption(getString(R.string.google_translation_warranty), 13f, muted), 6)
+        }
+        append(content, provider, 14)
+    }
+
+    private fun enableRelay() {
+        val candidate = runCatching { LibreTranslation(editedEndpoint.trim()) }.getOrElse {
+            showNotice("请输入有效的 HTTPS 翻译服务地址。")
+            return
+        }
+        runStandalone("正在验证翻译服务…") {
+            try {
+                if (!candidate.supportsPair(pair)) {
+                    showNotice("服务暂不支持这个语对的两个方向。")
+                    return@runStandalone
+                }
+                libre = candidate
+                editedEndpoint = candidate.normalizedBaseUrl
+                getPreferences(MODE_PRIVATE).edit().putString("relay_endpoint", editedEndpoint).apply()
+                showNotice("已启用回传。翻译时会将原文发送到该服务。")
+            } catch (error: LibreTranslationException) {
+                showNotice(error.message ?: "无法连接翻译服务。")
+            }
+        }
     }
 
     private fun addNotice() {
@@ -381,6 +464,7 @@ class MainActivity : Activity(), BleListener {
             check(translated.isNotBlank())
             original = ""
             result = translated
+            googleResult = true
             resultLanguage = "${target.title}译文"
             showNotice("")
         }
@@ -438,14 +522,25 @@ class MainActivity : Activity(), BleListener {
                 val (source, transcript) = if (turn.isAutomatic) speech.transcribeAutomatically(pcm, turn.target)
                     else turn.source to speech.transcribe(pcm, turn.source)
                 val target = if (turn.isAutomatic && source == turn.target) BleLanguage.ZH else turn.target
-                val translated = withTimeout(7_000L) { translation.translate(transcript, source, target) }
+                val relay = libre
+                val translated = withTimeout(7_000L) {
+                    if (relay == null) translation.translate(transcript, source, target)
+                    else relay.translate(transcript, source, target)
+                }
                 check(translated.isNotBlank())
                 if (activeTurn != turn) return@launch
-                bluetooth.sendText(turn, transcript, translated)
-                subtitlesSent = true
                 original = transcript
                 result = translated
                 resultLanguage = "${source.title} → ${target.title}"
+                googleResult = relay == null
+                if (relay == null) {
+                    bluetooth.sendResult(turn, transcript, "请在手机查看译文", null)
+                    showNotice("译文已显示在手机上。")
+                    if (page == Page.TRANSLATE) refresh()
+                    return@launch
+                }
+                bluetooth.sendText(turn, transcript, translated)
+                subtitlesSent = true
                 showNotice("正在准备挂件播报…")
                 if (page == Page.TRANSLATE) refresh()
                 val voice = withTimeout(9_000L) { speech.synthesize(translated, target) }
@@ -456,6 +551,8 @@ class MainActivity : Activity(), BleListener {
                 throw cancelled
             } catch (speechFailure: PhoneSpeechException) {
                 finishWithError(turn, subtitlesSent, speechFailure.message)
+            } catch (relayFailure: LibreTranslationException) {
+                finishWithError(turn, subtitlesSent, relayFailure.message)
             } catch (_: Exception) {
                 finishWithError(turn, subtitlesSent)
             }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="google_translation_action">使用 Google 翻译</string>
+    <string name="google_translation_attribution_description">由 Google 翻译提供支持</string>
+    <string name="google_translation_disclosure">Google 翻译在手机上处理原文与译文。Google ML Kit 可能联网下载语言模型并收集使用和性能指标。</string>
+    <string name="google_translation_warranty">本服务可能包含由 Google 提供的自动翻译。Google 对这些翻译不作任何明示或默示保证，包括准确性、可靠性、适销性、特定用途适用性及不侵权保证。</string>
+</resources>
