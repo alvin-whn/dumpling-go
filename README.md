@@ -8,7 +8,7 @@
 
 | 平台 | 文件与要求 |
 | --- | --- |
-| 挂件固件 | Waveshare ESP32-S3-Touch-AMOLED-1.75C（SKU 33691 或 33692）。从 [GitHub Releases](https://github.com/alvin-whn/dumpling-go/releases) 下载最新的 `dumpling-go-175c-*.zip`。 |
+| 挂件固件 | Waveshare ESP32-S3-Touch-AMOLED-1.75C（SKU 33691 或 33692）。[下载 v0.1.0-dev.6 刷机包](https://github.com/alvin-whn/dumpling-go/releases/download/v0.1.0-dev.6/dumpling-go-175c-v0.1.0-dev.6.zip)。 |
 | iPhone App | iOS 18 或以上。可使用下文的 Xcode 真机安装方法。公开 iPhone 安装链接由 Apple TestFlight 或 App Store 提供，发布后会在 Releases 标明。 |
 | Android App | Android 13 或以上。从 [手机端发布页](https://github.com/alvin-whn/dumpling-go/releases/tag/mobile-v0.1.0-beta.1) 下载签名的 `dumpling-go-android-v0.1.0-beta.1.apk`。自动方向需要 Android 14 或以上及兼容的端上识别服务。 |
 
@@ -60,7 +60,7 @@
 3. 读到的原文与译文会回传圆屏，译文语音准备好后由挂件扬声器播报。使用 Android 默认端上服务时，译文保留在手机端。
 4. 识别不明确时请重说。设备或服务暂不支持自动方向时，可在相应界面使用「说中文」和目标语言按钮。具体支持以手机系统语音服务和真机验证为准。
 
-[圆屏预览](docs/media/host-ui-preview-contact.png) · [BLE 应用协议](docs/ble-protocol.md) · [评奖与拍摄素材](docs/demo-video.md)
+[自动对话预览](docs/media/host-ui-preview-chat-automatic.png) · [圆屏预览](docs/media/host-ui-preview-contact.png) · [BLE 应用协议](docs/ble-protocol.md) · [评奖与拍摄素材](docs/demo-video.md) · [隐私说明](docs/privacy.md)
 
 ## 系统架构
 

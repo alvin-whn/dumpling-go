@@ -322,6 +322,16 @@ private struct AboutView: View {
                 Text("Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+
+                if let privacyPolicy = URL(string: "https://github.com/alvin-whn/dumpling-go/blob/main/docs/privacy.md") {
+                    Link(destination: privacyPolicy) {
+                        Label("隐私政策", systemImage: "hand.raised")
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityHint("在浏览器中打开")
+                    .accessibilityIdentifier("about.privacyPolicy")
+                    .padding(.top, 8)
+                }
             }
             .multilineTextAlignment(.center)
             .padding(24)
