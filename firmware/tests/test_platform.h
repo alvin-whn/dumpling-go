@@ -89,8 +89,19 @@ static int64_t host_now_ms;
 static char host_health_log[512];
 static esp_err_t host_nvs_result;
 static unsigned host_nvs_calls;
+static bool host_volume_saved;
+static uint8_t host_saved_volume;
+static uint8_t host_pending_volume;
+static unsigned host_volume_commits;
+static bool host_mic_gain_saved;
+static uint8_t host_saved_mic_gain;
+static uint8_t host_pending_mic_gain;
+static unsigned host_mic_gain_commits;
 static bool host_allocation_fails;
 static unsigned host_allocation_calls;
+
+typedef unsigned nvs_handle_t;
+enum { NVS_READWRITE = 1, ESP_ERR_NVS_NOT_FOUND = 0x1102 };
 
 static inline int64_t esp_timer_get_time(void)
 {
@@ -120,6 +131,55 @@ static inline esp_err_t nvs_flash_init(void)
 {
     ++host_nvs_calls;
     return host_nvs_result;
+}
+
+static inline esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *handle)
+{
+    assert(strcmp(name, "jz_settings") == 0 && mode == NVS_READWRITE);
+    *handle = 1;
+    return ESP_OK;
+}
+
+static inline esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *value)
+{
+    assert(handle == 1);
+    bool speaker = strcmp(key, "speaker_volume") == 0;
+    assert(speaker || strcmp(key, "mic_gain_db") == 0);
+    if (!(speaker ? host_volume_saved : host_mic_gain_saved)) {
+        return ESP_ERR_NVS_NOT_FOUND;
+    }
+    *value = speaker ? host_saved_volume : host_saved_mic_gain;
+    return ESP_OK;
+}
+
+static inline esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t value)
+{
+    assert(handle == 1);
+    if (strcmp(key, "speaker_volume") == 0) {
+        host_pending_volume = value;
+    } else {
+        assert(strcmp(key, "mic_gain_db") == 0);
+        host_pending_mic_gain = value;
+    }
+    return ESP_OK;
+}
+
+static inline esp_err_t nvs_commit(nvs_handle_t handle)
+{
+    assert(handle == 1);
+    if (host_pending_volume != UINT8_MAX) {
+        host_saved_volume = host_pending_volume;
+        host_volume_saved = true;
+        host_pending_volume = UINT8_MAX;
+        ++host_volume_commits;
+    }
+    if (host_pending_mic_gain != UINT8_MAX) {
+        host_saved_mic_gain = host_pending_mic_gain;
+        host_mic_gain_saved = true;
+        host_pending_mic_gain = UINT8_MAX;
+        ++host_mic_gain_commits;
+    }
+    return ESP_OK;
 }
 
 static inline int esp_reset_reason(void) { return 1; }

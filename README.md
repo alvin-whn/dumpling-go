@@ -3,7 +3,7 @@
   <h1>饺子游 · Dumpling Go</h1>
   <p>用圆屏挂件说话、看译文和听播报的随身翻译器。</p>
   <p>
-    <a href="https://github.com/alvin-whn/dumpling-go/releases/download/v0.1.0-dev.6/dumpling-go-175c-v0.1.0-dev.6.zip">下载固件</a> ·
+    <a href="https://github.com/alvin-whn/dumpling-go/actions/runs/47040736516/artifacts/15687823883">下载 dev.9 测试固件</a> ·
     <a href="https://github.com/alvin-whn/dumpling-go/releases/download/mobile-v0.1.0-beta.1/dumpling-go-android-v0.1.0-beta.1.apk">下载 Android APK</a> ·
     <a href="#2-安装-iphone-app">iPhone 安装</a> ·
     <a href="#下载与安装">详细教程</a>
@@ -14,7 +14,7 @@
 
 | 平台 | 文件与要求 |
 | --- | --- |
-| 挂件固件 | Waveshare ESP32-S3-Touch-AMOLED-1.75C（SKU 33691 或 33692）。[下载 v0.1.0-dev.6 刷机包](https://github.com/alvin-whn/dumpling-go/releases/download/v0.1.0-dev.6/dumpling-go-175c-v0.1.0-dev.6.zip)。 |
+| 挂件固件 | Waveshare ESP32-S3-Touch-AMOLED-1.75C（SKU 33691 或 33692）。[下载 v0.1.0-dev.9 测试包](https://github.com/alvin-whn/dumpling-go/actions/runs/47040736516/artifacts/15687823883)（需登录 GitHub） · [下载 v0.1.0-dev.6 预发行包](https://github.com/alvin-whn/dumpling-go/releases/download/v0.1.0-dev.6/dumpling-go-175c-v0.1.0-dev.6.zip) · [真机验收记录](firmware/README.md#真机验收记录) |
 | iPhone App | iOS 18 或以上。可使用下文的 Xcode 真机安装方法，或 [下载 Mac 模拟器包](https://github.com/alvin-whn/dumpling-go/releases/download/mobile-v0.1.0-beta.1/dumpling-go-ios-simulator.zip)。公开 iPhone 安装链接由 Apple TestFlight 或 App Store 提供，发布后会在 Releases 标明。 |
 | Android App | Android 13 或以上。从 [手机端发布页](https://github.com/alvin-whn/dumpling-go/releases/tag/mobile-v0.1.0-beta.1) 下载签名的 `dumpling-go-android-v0.1.0-beta.1.apk`。自动方向需要 Android 14 或以上及兼容的端上识别服务。 |
 
@@ -35,6 +35,10 @@
    ```
 5. 重新开机，应依次看到 ALVIN EDGE CLOUD、手绘「餃」护符和简体中文首页。进入「设置」，用「麦克风录播」和「播放测试音」检查本地录放。
 6. 若串口连不上，按住 BOOT 后重新上电，等系统重新枚举串口后松开，再将刷写命令里的波特率改为 `115200`。恢复原厂时，请用同型号的官方合并镜像。 [微雪 1.75C 刷写与原厂恢复](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C/Firmware-Flashing) · [固件构建与诊断](firmware/README.md)
+
+固件 `v0.1.0-dev.7` 起，「设置」可滑动调节扬声器音量和麦克风增益。默认扬声器音量为 90%，麦克风增益为 24 dB。松手保存调整，挂件重启后恢复上次设定。扬声器调至 0% 会静音。麦克风的 0 dB 是最低增益，仍可录音。
+
+`v0.1.0-dev.9` 的首页有中英、中日和中韩三张语对卡。设置列表可上下滑动。点「扬声器音量」或「麦克风增益」进入调节页，沿粗圆环拖动，查看中间的大号数值，松手保存。「关于」中可以查看出品方和版权信息。
 
 ### 2. 安装 iPhone App
 

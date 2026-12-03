@@ -10,6 +10,11 @@ on:
       - ios/**
       - .github/workflows/ios.yml
   workflow_dispatch:
+    inputs:
+      package_unsigned_device:
+        description: Package an unsigned iPhone IPA for personal development signing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,7 +43,40 @@ jobs:
         run: |
           xcodebuild -version
           xcodebuild -project ios/DumplingGo.xcodeproj -scheme DumplingGo -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" CODE_SIGNING_ALLOWED=NO build -quiet
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" \
+            CODE_SIGNING_ALLOWED=NO build -quiet
+      - name: Package the unsigned iPhone IPA
+        if: github.event_name == 'workflow_dispatch' && inputs.package_unsigned_device
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/device/Build/Products/Release-iphoneos/DumplingGo.app"
+          plist="$app/Info.plist"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
+          platform=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$plist")
+          test "$platform" = iPhoneOS
+          test "$(xcrun lipo -archs "$app/$executable")" = arm64
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/_CodeSignature"
+
+          staging="$RUNNER_TEMP/device-package"
+          output="$RUNNER_TEMP/device-delivery"
+          ipa=dumpling-go-ios-device-unsigned.ipa
+          mkdir -p "$staging/Payload" "$output"
+          ditto "$app" "$staging/Payload/DumplingGo.app"
+          ditto -c -k --keepParent "$staging/Payload" "$output/$ipa"
+
+          cd "$output"
+          unzip -tq "$ipa"
+          unzip -Z1 "$ipa" | grep -Fx "Payload/DumplingGo.app/$executable" >/dev/null
+          shasum -a 256 "$ipa" > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'workflow_dispatch' && inputs.package_unsigned_device
+        with:
+          name: dumpling-go-ios-device-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/device-delivery/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Build the iPhone Simulator package
         run: |
           xcodebuild -project ios/DumplingGo.xcodeproj -scheme DumplingGo -configuration Debug \

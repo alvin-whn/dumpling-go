@@ -21,7 +21,13 @@ static bool speaker_create_failure, speaker_open_failure, dma_read_failure, dma_
 static bool battery_presence_failure, charge_status_failure, gauge_failure;
 static bool short_capture = true;
 static bool require_muted_wait, amp_enabled;
+static int microphone_level = -1;
+static int microphone_failed_reg, microphone_mic2_override = -1, microphone_mute_reg;
+static bool diagnostic_capture;
+static unsigned diagnostic_read_blocks;
 static int speaker_level;
+static unsigned speaker_reg_reads;
+static int speaker_failed_reg, speaker_mute_reg, speaker_volume_reg = 0x99;
 static int16_t last_stereo[8];
 static TickType_t tick, waited;
 static unsigned tick_wraps;
@@ -194,7 +200,9 @@ esp_err_t esp_codec_dev_close(esp_codec_dev_handle_t device)
 
 esp_err_t esp_codec_dev_set_in_gain(esp_codec_dev_handle_t device, float gain)
 {
-    assert(device == &microphone && gain == 24.0f);
+    assert(device == &microphone && gain >= 0 && gain <= 30 && gain == (int)gain);
+    assert((int)gain % 3 == 0);
+    microphone_level = (int)gain;
     return ESP_OK;
 }
 
@@ -205,11 +213,53 @@ esp_err_t esp_codec_dev_set_out_vol(esp_codec_dev_handle_t device, int level)
     return ESP_OK;
 }
 
+int esp_codec_dev_read_reg(esp_codec_dev_handle_t device, int reg, int *value)
+{
+    if (device == &microphone) {
+        assert(reg == 0x15 || reg == 0x43 || reg == 0x44);
+        assert(microphone_level >= 0);
+        if (reg == microphone_failed_reg) {
+            return ESP_ERR_TIMEOUT;
+        }
+        if (reg == 0x15) {
+            *value = microphone_mute_reg;
+        } else if (reg == 0x44 && microphone_mic2_override >= 0) {
+            *value = microphone_mic2_override;
+        } else {
+            *value = 0x10 | microphone_level / 3;
+        }
+        return ESP_OK;
+    }
+    assert(device == &speaker && amp_enabled && speaker_level > 0);
+    assert(reg == 0x31 || reg == 0x32);
+    ++speaker_reg_reads;
+    if (reg == speaker_failed_reg) {
+        return ESP_ERR_TIMEOUT;
+    }
+    *value = reg == 0x31 ? speaker_mute_reg : speaker_volume_reg;
+    return ESP_OK;
+}
+
 esp_err_t esp_codec_dev_read(esp_codec_dev_handle_t device, void *destination, int bytes)
 {
     assert(device == &microphone && bytes > 0 && bytes % 4 == 0 && bytes <= VOICE_FRAME_SAMPLES * 4);
     if (dma_read_failure) {
         return ESP_FAIL;
+    }
+    if (diagnostic_capture) {
+        int16_t *samples = destination;
+        if (++diagnostic_read_blocks == 1) {
+            assert(bytes == VOICE_FRAME_SAMPLES * 4);
+            for (size_t frame = 0; frame < VOICE_FRAME_SAMPLES; ++frame) {
+                samples[2 * frame] = 1000;
+                samples[2 * frame + 1] = -400;
+            }
+        } else {
+            const int16_t fixture[] = {1000, -3000, -1000, 3000, INT16_MAX, INT16_MIN, INT16_MIN, INT16_MAX};
+            assert((size_t)bytes == sizeof(fixture));
+            memcpy(samples, fixture, sizeof(fixture));
+        }
+        return ESP_OK;
     }
     // The wrapper reports no byte count. It can leave the tail unwritten.
     const size_t frames = short_capture ? 1u : (size_t)bytes / 4;
@@ -236,7 +286,7 @@ static void test_capture(void)
     assert(i2s_starts == 0 && microphone_creates == 0);
     microphone_nack = false;
     assert(jz_board_capture_start() == ESP_OK);
-    assert(i2s_starts == 1 && microphone_creates == 1);
+    assert(i2s_starts == 1 && microphone_creates == 1 && microphone_level == 24);
     assert(jz_board_playback_start() == ESP_ERR_INVALID_STATE);
 
     int16_t pcm[4] = {1, 2, 3, 4};
@@ -253,6 +303,54 @@ static void test_capture(void)
     assert(jz_board_capture_stop() == ESP_OK && microphone_closes == 2);
 }
 
+static void test_capture_gain_and_stats(void)
+{
+    const unsigned initial_closes = microphone_closes;
+    assert(jz_board_capture_set_gain(1) == ESP_ERR_INVALID_ARG);
+    assert(jz_board_capture_set_gain(33) == ESP_ERR_INVALID_ARG);
+    assert(jz_board_capture_set_gain(255) == ESP_ERR_INVALID_ARG);
+    assert(jz_board_capture_set_gain(0) == ESP_OK && microphone_level == 24);
+    microphone_failed_reg = 0x43;
+    assert(jz_board_capture_start() == ESP_ERR_TIMEOUT);
+    assert(microphone_closes == initial_closes + 1);
+    microphone_failed_reg = 0;
+    microphone_mic2_override = 0x00;
+    assert(jz_board_capture_start() == ESP_ERR_INVALID_STATE);
+    microphone_mic2_override = 0x11;
+    assert(jz_board_capture_start() == ESP_ERR_INVALID_STATE);
+    microphone_mic2_override = -1;
+    microphone_mute_reg = 0x02;
+    assert(jz_board_capture_start() == ESP_ERR_INVALID_STATE);
+    microphone_mute_reg = 0;
+    assert(microphone_closes == initial_closes + 4);
+    assert(jz_board_capture_start() == ESP_OK && microphone_level == 0);
+    assert(jz_board_capture_set_gain(30) == ESP_ERR_INVALID_STATE);
+
+    int16_t pcm[VOICE_FRAME_SAMPLES + 4], regular[VOICE_FRAME_SAMPLES + 4];
+    const size_t count = sizeof(pcm) / sizeof(pcm[0]);
+    jz_board_capture_stats_t stats = {0};
+    diagnostic_capture = true;
+    assert(jz_board_capture_read_with_stats(pcm, VOICE_FRAME_SAMPLES, &stats) == ESP_OK);
+    assert(stats.left_ac == 0 && stats.right_ac == 0 && stats.left_clipped == 0 && stats.right_clipped == 0);
+    assert(pcm[0] == 300);
+    diagnostic_read_blocks = 0;
+    assert(jz_board_capture_read_with_stats(pcm, count, &stats) == ESP_OK);
+    assert(stats.left_ac == 16883 && stats.right_ac == 17883);
+    assert(stats.left_clipped == 2 && stats.right_clipped == 2);
+    diagnostic_read_blocks = 0;
+    assert(jz_board_capture_read(regular, count) == ESP_OK && memcmp(regular, pcm, sizeof(pcm)) == 0);
+    diagnostic_capture = false;
+    dma_read_failure = true;
+    assert(jz_board_capture_read_with_stats(pcm, count, &stats) == ESP_FAIL);
+    assert(stats.left_ac == 0 && stats.right_ac == 0 && stats.left_clipped == 0 && stats.right_clipped == 0);
+    dma_read_failure = false;
+    assert(jz_board_capture_stop() == ESP_OK);
+    assert(jz_board_capture_set_gain(30) == ESP_OK && microphone_level == 0);
+    assert(jz_board_capture_start() == ESP_OK && microphone_level == 30 && microphone_creates == 1);
+    assert(jz_board_capture_stop() == ESP_OK);
+    assert(jz_board_capture_set_gain(24) == ESP_OK);
+}
+
 static void test_playback(void)
 {
     speaker_open_failure = true;
@@ -262,7 +360,8 @@ static void test_playback(void)
     speaker_open_failure = false;
     assert(jz_board_playback_set_volume(0) == ESP_OK);
     assert(jz_board_playback_start() == ESP_OK && !amp_enabled);
-    assert(speaker_creates == 1);
+    assert(jz_board_capture_set_gain(3) == ESP_ERR_INVALID_STATE);
+    assert(speaker_creates == 1 && speaker_reg_reads == 0);
     assert(jz_board_playback_set_volume(57) == ESP_OK && speaker_level == 57 && amp_enabled);
     const int16_t pcm[] = {100, -100, 300, -300};
     assert(jz_board_playback_write(pcm, 4) == ESP_OK);
@@ -281,6 +380,40 @@ static void test_playback(void)
     require_muted_wait = true;
     assert(jz_board_playback_stop() == ESP_OK && !amp_enabled && waited == 126);
     assert(jz_board_playback_write(pcm, 4) == ESP_ERR_INVALID_STATE);
+}
+
+static void test_speaker_readback(void)
+{
+    const int16_t pcm[] = {100, -100};
+    const unsigned initial_reads = speaker_reg_reads;
+    const unsigned initial_closes = speaker_closes;
+    require_muted_wait = false;
+    dma_write_failure = false;
+
+    speaker_failed_reg = 0x31;
+    assert(jz_board_playback_start() == ESP_ERR_TIMEOUT);
+    assert(!amp_enabled && speaker_reg_reads == initial_reads + 1);
+    speaker_failed_reg = 0x32;
+    assert(jz_board_playback_start() == ESP_ERR_TIMEOUT);
+    assert(!amp_enabled && speaker_reg_reads == initial_reads + 3);
+    speaker_failed_reg = 0;
+
+    speaker_mute_reg = 0x20;
+    assert(jz_board_playback_start() == ESP_ERR_INVALID_STATE && !amp_enabled);
+    speaker_mute_reg = 0x40;
+    assert(jz_board_playback_start() == ESP_ERR_INVALID_STATE && !amp_enabled);
+    speaker_mute_reg = 0x04;
+    speaker_volume_reg = 0;
+    assert(jz_board_playback_start() == ESP_ERR_INVALID_STATE && !amp_enabled);
+    assert(jz_board_playback_write(pcm, 2) == ESP_ERR_INVALID_STATE);
+    assert(speaker_closes == initial_closes + 5);
+
+    speaker_volume_reg = 0x85;
+    assert(jz_board_playback_start() == ESP_OK && amp_enabled);
+    assert(speaker_reg_reads == initial_reads + 11 && speaker_creates == 1);
+    assert(jz_board_playback_write(pcm, 2) == ESP_OK);
+    assert(jz_board_playback_drain() == ESP_OK && amp_enabled);
+    assert(jz_board_playback_stop() == ESP_OK && !amp_enabled);
 }
 
 static void test_battery(void)
@@ -466,7 +599,9 @@ int main(int argc, char **argv)
             test_pmic_add_failure();
         } else if (strcmp(scenario, "audio-battery") == 0) {
             test_capture();
+            test_capture_gain_and_stats();
             test_playback();
+            test_speaker_readback();
             test_battery();
         } else if (strcmp(scenario, "codec-failure") == 0) {
             test_codec_failure();
