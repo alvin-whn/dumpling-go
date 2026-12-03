@@ -18,6 +18,10 @@ static struct {
     unsigned capture_stops;
     unsigned playback_starts;
     unsigned playback_stops;
+    uint8_t speaker_volume;
+    uint8_t mic_gain_db;
+    unsigned playback_samples;
+    unsigned playback_peak;
     unsigned battery_reads;
     unsigned board_starts;
     unsigned ble_starts;
@@ -119,6 +123,22 @@ esp_err_t jz_board_capture_read(int16_t *samples, size_t sample_count)
     return ESP_OK;
 }
 
+esp_err_t jz_board_capture_read_with_stats(int16_t *samples, size_t sample_count,
+                                           jz_board_capture_stats_t *stats)
+{
+    *stats = (jz_board_capture_stats_t){ .left_ac = 1800, .right_ac = 1800 };
+    return jz_board_capture_read(samples, sample_count);
+}
+
+esp_err_t jz_board_capture_set_gain(uint8_t db)
+{
+    if (db > 30 || db % 3 != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    stub.mic_gain_db = db;
+    return ESP_OK;
+}
+
 esp_err_t jz_board_capture_stop(void)
 {
     ++stub.capture_stops;
@@ -137,7 +157,14 @@ esp_err_t jz_board_playback_stop(void)
     return ESP_OK;
 }
 esp_err_t jz_board_playback_drain(void) { return ESP_OK; }
-esp_err_t jz_board_playback_set_volume(uint8_t percent) { (void)percent; return ESP_OK; }
+esp_err_t jz_board_playback_set_volume(uint8_t percent)
+{
+    if (percent > 100) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    stub.speaker_volume = percent;
+    return ESP_OK;
+}
 esp_err_t jz_board_battery_read(jz_board_battery_t *battery)
 {
     ++stub.battery_reads;
@@ -147,6 +174,14 @@ esp_err_t jz_board_battery_read(jz_board_battery_t *battery)
 esp_err_t jz_board_playback_write(const int16_t *samples, size_t count)
 {
     assert(samples != NULL && count == JZ_AUDIO_FRAME_SAMPLES);
+    stub.playback_samples += count;
+    for (size_t i = 0; i < count; ++i) {
+        int sample = samples[i];
+        unsigned absolute = (unsigned)(sample < 0 ? -sample : sample);
+        if (absolute > stub.playback_peak) {
+            stub.playback_peak = absolute;
+        }
+    }
     return ESP_OK;
 }
 
@@ -176,6 +211,12 @@ static void reset_environment(void)
     host_now_ms = 100;
     host_nvs_result = ESP_OK;
     host_nvs_calls = 0;
+    host_volume_saved = false;
+    host_volume_commits = 0;
+    host_pending_volume = UINT8_MAX;
+    host_mic_gain_saved = false;
+    host_mic_gain_commits = 0;
+    host_pending_mic_gain = UINT8_MAX;
     host_allocation_fails = false;
     host_allocation_calls = 0;
 }
@@ -240,6 +281,8 @@ static void test_startup_endurance(void)
             }
             if (ui_ready) {
                 assert(stub.ui_renders == 1 && app.ui.battery_percent == 65);
+                assert(app.ui.volume_percent == 90 && stub.speaker_volume == 90);
+                assert(app.ui.mic_gain_db == 24 && stub.mic_gain_db == 24);
                 assert((app.audio == NULL) == (scenario == 4));
                 assert(strstr(host_health_log, "event=ready") != NULL);
             }
@@ -247,6 +290,72 @@ static void test_startup_endurance(void)
         }
     }
     printf("Application restart stress passed (%u starts across %u profiles).\n", REPEATS * CASES, CASES);
+}
+
+static void test_speaker_volume_and_diagnostics(void)
+{
+    reset_environment();
+    app_t app = {0};
+    assert(initialize_app(&app));
+    assert(app.ui.volume_percent == 90 && stub.speaker_volume == 90 && host_volume_commits == 0);
+    on_touch(&app, JZ_UI_EVT_VOLUME_CHANGED, 100);
+    assert(app.ui.volume_percent == 90 && host_volume_commits == 0);
+    on_touch(&app, JZ_UI_EVT_OPEN_SETTINGS, 0);
+
+    ui_callback(JZ_UI_EVT_VOLUME_CHANGED, 100, &app);
+    service_events(&app);
+    on_touch(&app, JZ_UI_EVT_VOLUME_CHANGED, 100);
+    assert(app.ui.volume_percent == 100 && stub.speaker_volume == 100 && host_volume_commits == 1);
+    on_touch(&app, JZ_UI_EVT_VOLUME_CHANGED, 0);
+    on_touch(&app, JZ_UI_EVT_MIC_GAIN_CHANGED, 12);
+    on_touch(&app, JZ_UI_EVT_MIC_GAIN_CHANGED, 13);
+    assert(app.ui.volume_percent == 0 && stub.speaker_volume == 0 && host_volume_commits == 2);
+    assert(app.ui.mic_gain_db == 12 && stub.mic_gain_db == 12 && host_mic_gain_commits == 1);
+
+    app_t rebooted = {0};
+    assert(initialize_app(&rebooted));
+    assert(rebooted.ui.volume_percent == 0 && stub.speaker_volume == 0);
+    assert(rebooted.ui.mic_gain_db == 12 && stub.mic_gain_db == 12);
+    free(rebooted.audio);
+
+    on_touch(&app, JZ_UI_EVT_VOLUME_CHANGED, 90);
+    on_touch(&app, JZ_UI_EVT_TEST_TONE, 0);
+    assert(app.mode == APP_TONE);
+    on_touch(&app, JZ_UI_EVT_VOLUME_CHANGED, 80);
+    on_touch(&app, JZ_UI_EVT_MIC_GAIN_CHANGED, 18);
+    assert(app.ui.volume_percent == 90 && host_volume_commits == 3 && host_mic_gain_commits == 1);
+    for (unsigned i = 0; i < TONE_FRAMES; ++i) {
+        playback_step(&app);
+    }
+    assert(app.mode == APP_IDLE && stub.playback_samples == JZ_BOARD_AUDIO_SAMPLE_RATE);
+    assert(stub.playback_peak == TONE_PEAK_PCM && strcmp(app.ui.status, "测试音已播放") == 0);
+
+    stub.voice = true;
+    on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
+    for (unsigned i = 0; i < DIAGNOSTIC_FRAMES; ++i) {
+        capture_step(&app);
+    }
+    assert(app.mode == APP_PLAY && app.diagnostic_mono_ac == 1800);
+    for (unsigned i = 0; i < REPLAY_CUE_FRAMES; ++i) {
+        playback_step(&app);
+    }
+    assert(app.play_at == 0);
+    stub.playback_samples = stub.playback_peak = 0;
+    for (unsigned i = 0; i < DIAGNOSTIC_FRAMES; ++i) {
+        playback_step(&app);
+    }
+    assert(app.mode == APP_IDLE && strcmp(app.ui.status, "录音已回放") == 0);
+    assert(stub.playback_samples == DIAGNOSTIC_FRAMES * JZ_AUDIO_FRAME_SAMPLES);
+    assert(stub.playback_peak > 1000 && app.diagnostic_replay_ac > 1000);
+    free(app.audio);
+
+    host_saved_volume = 255;
+    host_saved_mic_gain = 13;
+    rebooted = (app_t){0};
+    assert(initialize_app(&rebooted));
+    assert(rebooted.ui.volume_percent == 90 && stub.speaker_volume == 90);
+    assert(rebooted.ui.mic_gain_db == 24 && stub.mic_gain_db == 24);
+    free(rebooted.audio);
 }
 
 static void confirm(app_t *app, uint32_t generation, esp_err_t status)
@@ -304,20 +413,20 @@ static void test_automatic_source_negotiation(void)
     confirm(&app, 2, ESP_OK);
     assert(automatic_source(&app));
 
-    on_touch(&app, JZ_UI_EVT_START);
-    on_touch(&app, JZ_UI_EVT_SPEAK_LOCAL);
+    on_touch(&app, JZ_UI_EVT_START, 0);
+    on_touch(&app, JZ_UI_EVT_SPEAK_LOCAL, 0);
     assert(app.mode == APP_IDLE);
-    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO);
+    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO, 0);
     service_control(&app);
     assert(app.mode == APP_RECORD && stub.control[0] == JZ_NOTIFY_BEGIN && stub.control[4] == JZ_SOURCE_AUTOMATIC);
     confirm(&app, 2, ESP_OK);
     cancel(&app, 0, "");
 
-    on_touch(&app, JZ_UI_EVT_TOGGLE_DIRECTION);
+    on_touch(&app, JZ_UI_EVT_TOGGLE_DIRECTION, 0);
     assert(!automatic_source(&app));
-    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO);
+    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO, 0);
     assert(app.mode == APP_IDLE);
-    on_touch(&app, JZ_UI_EVT_SPEAK_OTHER);
+    on_touch(&app, JZ_UI_EVT_SPEAK_OTHER, 0);
     service_control(&app);
     assert(stub.control[0] == JZ_NOTIFY_BEGIN && stub.control[4] == JZ_SOURCE_TARGET);
     confirm(&app, 2, ESP_OK);
@@ -328,7 +437,7 @@ static void test_automatic_source_negotiation(void)
     service_control(&app);
     confirm(&app, 2, ESP_OK);
     assert(app.peer_ready && !app.peer_automatic_source && !app.manual_source_selected);
-    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO);
+    on_touch(&app, JZ_UI_EVT_SPEAK_AUTO, 0);
     assert(app.mode == APP_IDLE && app.control_count == 0);
 
     // Unknown options are rejected without leaving the negotiated mode active.
@@ -358,19 +467,19 @@ static void test_pairing_checks_displayed_challenge(void)
     render(&app);
     assert(app.ui.pairing_pending && app.ui.pairing_number == 7 && app.ui.pairing_token == 1);
 
-    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, &app);
+    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, 0, &app);
     stub.link.pairing_number = 42;
     service_events(&app);
     assert(stub.pair_replies == 0);
     render(&app);
-    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, &app);
+    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, 0, &app);
     ++stub.link.generation;
     service_events(&app);
     assert(stub.pair_replies == 0);
 
     render(&app);
-    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, &app);
-    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, &app);
+    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, 0, &app);
+    ui_callback(JZ_UI_EVT_PAIR_ACCEPT, 0, &app);
     service_events(&app);
     assert(stub.pair_replies == 1 && stub.pair_accepted && !app.peer_ready);
     render(&app);
@@ -544,7 +653,7 @@ static void test_urgent_events_survive_rx_flood(void)
 
     app.ui.page = JZ_UI_PAGE_SETTINGS;
     app.mode = APP_RECORD;
-    ui_callback(JZ_UI_EVT_BACK, &app);
+    ui_callback(JZ_UI_EVT_BACK, 0, &app);
     service_events(&app);
     assert(app.ui.page == JZ_UI_PAGE_HOME && app.mode == APP_IDLE && stub.capture_stops == 1);
 }
@@ -676,7 +785,7 @@ static void test_playback_and_replay(void)
     service_control(&app);
     assert(stub.control[0] == JZ_NOTIFY_DONE && jz_wire_u16(stub.control + 1) == 9);
     confirm(&app, 1, ESP_OK);
-    on_touch(&app, JZ_UI_EVT_REPLAY);
+    on_touch(&app, JZ_UI_EVT_REPLAY, 0);
     playback_step(&app);
     assert(app.mode == APP_IDLE && stub.playback_starts == 2 && app.control_count == 0);
 }
@@ -836,19 +945,21 @@ static void test_mixed_operation_soak(void)
             assert(app.peer_ready);
             if (i % 4 == 1) {
                 app.ui.page = JZ_UI_PAGE_SETTINGS;
-                on_touch(&app, JZ_UI_EVT_TEST_MIC);
+                on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
                 capture_step(&app);
-                on_touch(&app, JZ_UI_EVT_STOP);
+                on_touch(&app, JZ_UI_EVT_STOP, 0);
                 assert(app.mode == APP_PLAY && app.turn == 0);
-                playback_step(&app);
-                on_touch(&app, JZ_UI_EVT_TEST_TONE);
+                for (unsigned f = 0; f <= REPLAY_CUE_FRAMES; ++f) {
+                    playback_step(&app);
+                }
+                on_touch(&app, JZ_UI_EVT_TEST_TONE, 0);
                 for (unsigned f = 0; f < TONE_FRAMES; ++f) {
                     playback_step(&app);
                 }
                 assert(app.mode == APP_IDLE);
             } else {
                 app.ui.page = JZ_UI_PAGE_CHAT;
-                on_touch(&app, JZ_UI_EVT_SPEAK_LOCAL);
+                on_touch(&app, JZ_UI_EVT_SPEAK_LOCAL, 0);
                 assert(app.mode == APP_RECORD && app.turn != 0);
                 turn_wrapped |= app.turn == 1;
                 send_and_confirm_control(&app, JZ_NOTIFY_BEGIN);
@@ -858,7 +969,7 @@ static void test_mixed_operation_soak(void)
                     jz_wire_put_u16(credit + 1, app.turn);
                     receive_control_event(&app, credit, sizeof(credit));
                     capture_step(&app);
-                    on_touch(&app, JZ_UI_EVT_STOP);
+                    on_touch(&app, JZ_UI_EVT_STOP, 0);
                     for (unsigned step = 0; app.mode == APP_UPLOAD && step < 3; ++step) {
                         upload_step(&app);
                     }
@@ -904,6 +1015,7 @@ int main(void)
     test_vad_and_audio_stop();
     test_setup_ack_at_deadline();
     test_startup_endurance();
+    test_speaker_volume_and_diagnostics();
     test_mixed_operation_soak();
     puts("Firmware flow regressions passed");
     return 0;

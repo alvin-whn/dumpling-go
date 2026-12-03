@@ -51,6 +51,7 @@ typedef struct {
 void jz_board_test_log(const char *tag, const char *format, ...);
 #define ESP_LOGE(...) jz_board_test_log(__VA_ARGS__)
 #define ESP_LOGW(...) jz_board_test_log(__VA_ARGS__)
+#define ESP_LOGI(...) jz_board_test_log(__VA_ARGS__)
 #define ESP_RETURN_ON_ERROR(expr, ...) \
     do { \
         esp_err_t checked = (expr); \
@@ -82,5 +83,6 @@ esp_err_t esp_codec_dev_open(esp_codec_dev_handle_t device, esp_codec_dev_sample
 esp_err_t esp_codec_dev_close(esp_codec_dev_handle_t device);
 esp_err_t esp_codec_dev_set_in_gain(esp_codec_dev_handle_t device, float gain);
 esp_err_t esp_codec_dev_set_out_vol(esp_codec_dev_handle_t device, int level);
+int esp_codec_dev_read_reg(esp_codec_dev_handle_t device, int reg, int *value);
 esp_err_t esp_codec_dev_read(esp_codec_dev_handle_t device, void *destination, int bytes);
 esp_err_t esp_codec_dev_write(esp_codec_dev_handle_t device, void *source, int bytes);

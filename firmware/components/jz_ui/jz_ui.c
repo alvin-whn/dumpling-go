@@ -19,6 +19,7 @@ enum {
     PRODUCER_DISPLAY_MS = 900,
     MARK_DISPLAY_MS = 840,
     PAIRING_NUMBER_MAX = 999999,
+    SLIDER_TOUCH_PAD = 18,
     INK = 0xF4F7F5,
     MUTED = 0xADB8B8,
     SURFACE = 0x14191C,
@@ -80,6 +81,15 @@ typedef struct {
     lv_obj_t *label;
 } button_t;
 
+typedef struct {
+    lv_obj_t *object;
+    lv_obj_t *label;
+    jz_ui_event_t event;
+    const char *unit;
+    uint8_t step;
+    uint8_t saved;
+} setting_slider_t;
+
 static struct {
     jz_ui_event_cb_t on_event;
     void *event_context;
@@ -99,6 +109,7 @@ static struct {
         bool number_drawn;
     } pairing;
     lv_obj_t *armed_button;
+    setting_slider_t *armed_slider;
     lv_obj_t *connection;
     lv_obj_t *title;
     lv_obj_t *status;
@@ -115,6 +126,8 @@ static struct {
     button_t replay;
     button_t mic_test;
     button_t tone_test;
+    setting_slider_t volume;
+    setting_slider_t mic_gain;
     jz_ui_page_t page;
     jz_ui_lang_t language;
     bool page_built;
@@ -264,7 +277,7 @@ static void on_button_event(lv_event_t *event)
     ui.armed_button = NULL;
     if (armed && available && ui.on_event && inside_button(object, lv_event_get_indev(event))) {
         const jz_ui_event_t action = (jz_ui_event_t)(uintptr_t)lv_event_get_user_data(event);
-        ui.on_event(action, ui.event_context);
+        ui.on_event(action, 0, ui.event_context);
     }
 }
 
@@ -355,20 +368,125 @@ static void build_chat(void)
     ui.replay = button(ui.page_root, "重播", JZ_UI_EVT_REPLAY, 239, 396, 99, 46, CONTROL, INK);
 }
 
+static void show_slider_value(setting_slider_t *slider)
+{
+    const unsigned value = (unsigned)lv_slider_get_value(slider->object) * slider->step;
+    char text[12];
+    snprintf(text, sizeof(text), "%u%s", value, slider->unit);
+    set_text(slider->label, text);
+}
+
+static void restore_slider(setting_slider_t *slider)
+{
+    lv_slider_set_value(slider->object, slider->saved, LV_ANIM_OFF);
+    show_slider_value(slider);
+}
+
+static bool release_on_slider_row(lv_obj_t *object, lv_indev_t *input)
+{
+    if (!input || lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER) {
+        return false;
+    }
+    lv_point_t point;
+    lv_area_t area;
+    lv_indev_get_point(input, &point);
+    lv_obj_get_coords(object, &area);
+    return point.y >= area.y1 - SLIDER_TOUCH_PAD && point.y <= area.y2 + SLIDER_TOUCH_PAD;
+}
+
+static void on_slider_event(lv_event_t *event)
+{
+    setting_slider_t *slider = lv_event_get_user_data(event);
+    const lv_event_code_t code = lv_event_get_code(event);
+    const bool available = !ui.splash && !ui.pairing.pending && ui.page == JZ_UI_PAGE_SETTINGS &&
+                           !lv_obj_has_state(slider->object, LV_STATE_DISABLED);
+    if (code == LV_EVENT_PRESSED) {
+        ui.armed_slider = available ? slider : NULL;
+    } else if (code == LV_EVENT_VALUE_CHANGED) {
+        if (ui.armed_slider == slider && available) {
+            show_slider_value(slider);
+        } else {
+            restore_slider(slider);
+        }
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        const bool armed = ui.armed_slider == slider;
+        if (armed) {
+            ui.armed_slider = NULL;
+        }
+        const int32_t value = lv_slider_get_value(slider->object);
+        if (code == LV_EVENT_RELEASED && armed && available && value != slider->saved && ui.on_event &&
+            release_on_slider_row(slider->object, lv_event_get_indev(event))) {
+            ui.on_event(slider->event, (uint8_t)(value * slider->step), ui.event_context);
+        } else {
+            restore_slider(slider);
+        }
+    }
+}
+
+static void build_slider(setting_slider_t *slider, const char *title, jz_ui_event_t event,
+                         int y, uint8_t maximum, uint8_t step, const char *unit)
+{
+    label(ui.page_root, title, &jz_font_body, INK, LV_TEXT_ALIGN_LEFT, 109, y, 156);
+    lv_obj_t *value = label(ui.page_root, "", &jz_font_ui, JADE_TEXT, LV_TEXT_ALIGN_RIGHT, 279, y + 3, 78);
+    lv_obj_t *object = lv_slider_create(ui.page_root);
+    *slider = (setting_slider_t){.object = object, .label = value, .event = event, .unit = unit, .step = step};
+    lv_obj_remove_style_all(object);
+    lv_obj_add_flag(object, LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_set_ext_click_area(object, SLIDER_TOUCH_PAD);
+    place(object, 113, y + 34, 240, 8);
+    lv_slider_set_range(object, 0, maximum / step);
+
+    lv_obj_set_style_bg_color(object, lv_color_hex(LINE), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(object, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(object, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(object, lv_color_hex(JADE), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(object, lv_color_hex(JADE_LINE), LV_PART_INDICATOR | LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(object, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(object, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(object, lv_color_hex(JADE_TEXT), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(object, lv_color_hex(MUTED), LV_PART_KNOB | LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(object, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_radius(object, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(object, 8, LV_PART_KNOB);
+    lv_obj_add_event_cb(object, on_slider_event, LV_EVENT_PRESSED, slider);
+    lv_obj_add_event_cb(object, on_slider_event, LV_EVENT_VALUE_CHANGED, slider);
+    lv_obj_add_event_cb(object, on_slider_event, LV_EVENT_RELEASED, slider);
+    lv_obj_add_event_cb(object, on_slider_event, LV_EVENT_PRESS_LOST, slider);
+}
+
+static void render_slider(setting_slider_t *slider, unsigned value, bool enabled)
+{
+    const unsigned position = (value + slider->step / 2) / slider->step;
+    slider->saved = (uint8_t)LV_MIN(position, (unsigned)lv_slider_get_max_value(slider->object));
+    if (!enabled && ui.armed_slider == slider) {
+        ui.armed_slider = NULL;
+        wait_for_touch_release();
+    }
+    set_enabled(slider->object, enabled);
+    if (ui.armed_slider != slider) {
+        restore_slider(slider);
+    }
+}
+
 static void build_settings(void)
 {
-    center_label(ui.page_root, "设备自检", &jz_font_heading, INK, 77, 268);
-    ui.status = center_label(ui.page_root, "", &jz_font_ui, MUTED, 123, 318);
+    center_label(ui.page_root, "设备自检", &jz_font_heading, INK, 56, 268);
+    ui.status = center_label(ui.page_root, "", &jz_font_ui, MUTED, 94, 318);
     lv_obj_set_height(ui.status, 25);
-    ui.mic_test = button(ui.page_root, "麦克风录播", JZ_UI_EVT_TEST_MIC, 91, 172, 284, 63, JADE, JADE_INK);
-    ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 91, 172, 284, 63, CORAL, CORAL_INK);
-    ui.tone_test = button(ui.page_root, "播放测试音", JZ_UI_EVT_TEST_TONE, 91, 247, 284, 63, JADE_SURFACE, JADE_TEXT);
-    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 163, 373, 140, 52, CONTROL, INK);
+    ui.mic_test = button(ui.page_root, "麦克风录播", JZ_UI_EVT_TEST_MIC, 91, 125, 284, 50, JADE, JADE_INK);
+    ui.stop = button(ui.page_root, "结束录音", JZ_UI_EVT_STOP, 91, 125, 284, 50, CORAL, CORAL_INK);
+    ui.tone_test = button(ui.page_root, "播放测试音", JZ_UI_EVT_TEST_TONE, 91, 184, 284, 50, JADE_SURFACE, JADE_TEXT);
+    panel(ui.page_root, 91, 243, 284, 130, TRACK, LINE, 24);
+    panel(ui.page_root, 110, 306, 246, 1, LINE, LINE, 0);
+    build_slider(&ui.volume, "扬声器音量", JZ_UI_EVT_VOLUME_CHANGED, 248, 100, 1, "%");
+    build_slider(&ui.mic_gain, "麦克风增益", JZ_UI_EVT_MIC_GAIN_CHANGED, 312, 30, 3, " dB");
+    button(ui.page_root, "返回", JZ_UI_EVT_BACK, 163, 385, 140, 50, CONTROL, INK);
 }
 
 static void build_page(jz_ui_page_t page)
 {
     ui.armed_button = NULL;
+    ui.armed_slider = NULL;
     lv_obj_clean(ui.page_root);
     add_frame(ui.page_root);
     ui.connection = center_label(ui.page_root, "", &jz_font_ui, MUTED, 29, 230);
@@ -684,14 +802,18 @@ void jz_ui_set_state(const jz_ui_state_t *state)
         set_enabled(ui.replay.object, idle && state->can_replay);
         break;
     }
-    case JZ_UI_PAGE_SETTINGS:
+    case JZ_UI_PAGE_SETTINGS: {
         render_preview(ui.status, state->status, "可离线使用");
         set_text_color(ui.status, status_color(state->phase));
         set_visible(ui.mic_test.object, !recording);
         set_visible(ui.stop.object, recording);
         set_enabled(ui.mic_test.object, idle);
         set_enabled(ui.tone_test.object, idle);
+        const bool sliders_enabled = idle && !state->pairing_pending;
+        render_slider(&ui.volume, state->volume_percent, sliders_enabled);
+        render_slider(&ui.mic_gain, state->mic_gain_db, sliders_enabled);
         break;
+    }
     default:
         if (page_changed || ui.language != language) {
             for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {

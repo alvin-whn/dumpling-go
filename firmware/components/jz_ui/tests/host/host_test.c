@@ -23,6 +23,7 @@ static uint16_t frame[EDGE * EDGE];
 static lv_point_t point;
 static lv_indev_state_t input_state;
 static int last_event = NO_EVENT;
+static uint8_t last_value;
 static unsigned event_count;
 static unsigned rendered_frames;
 static void *active_context = &last_event;
@@ -55,10 +56,12 @@ static void read_pointer(lv_indev_t *input, lv_indev_data_t *data)
     data->state = input_state;
 }
 
-static void on_event(jz_ui_event_t event, void *context)
+static void on_event(jz_ui_event_t event, uint8_t value, void *context)
 {
     assert(context && context == active_context);
+    assert(event == JZ_UI_EVT_VOLUME_CHANGED || event == JZ_UI_EVT_MIC_GAIN_CHANGED || value == 0);
     last_event = event;
+    last_value = value;
     ++event_count;
 }
 
@@ -254,6 +257,116 @@ static void repeat_cases(jz_ui_state_t *state)
     tick(4);
     assert(!visible("自动") && visible("说中文"));
     puts("Bounded UTF-8 and repeated updates, pairing changes and page recovery passed");
+}
+
+static void slider_cases(void)
+{
+    enum { MIN_X = 113, MID_X = 233, MAX_X = 353, VOLUME_Y = 285, GAIN_Y = 349 };
+    jz_ui_state_t state = {
+        .page = JZ_UI_PAGE_SETTINGS,
+        .battery_percent = -1,
+        .volume_percent = 90,
+        .mic_gain_db = 24,
+    };
+    jz_ui_set_state(&state);
+    tick(4);
+    assert(visible("90%") && visible("24 dB") && visible("麦克风录播") && visible("播放测试音"));
+    assert(visible("扬声器音量"));
+    lv_obj_t *gain_title = find_label(lv_screen_active(), "麦克风增益", false);
+    assert(gain_title);
+    const lv_font_t *font = lv_obj_get_style_text_font(gain_title, LV_PART_MAIN);
+    lv_font_glyph_dsc_t glyph;
+    assert(lv_font_get_glyph_dsc(font, &glyph, 0x589e, 0) && !glyph.is_placeholder);
+    assert(lv_font_get_glyph_dsc(font, &glyph, 0x76ca, 0) && !glyph.is_placeholder);
+    tap(MID_X, 148, JZ_UI_EVT_TEST_MIC);
+    tap(MID_X, 208, JZ_UI_EVT_TEST_TONE);
+    tap(MID_X, 408, JZ_UI_EVT_BACK);
+
+    unsigned before = event_count;
+    pointer_at(329, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MID_X, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    assert(event_count == before && visible("50%"));
+    jz_ui_set_state(&state);
+    assert(visible("50%"));
+    pointer_at(MAX_X, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    assert(event_count == before && visible("100%"));
+    pointer_at(MAX_X, VOLUME_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before + 1 && last_event == JZ_UI_EVT_VOLUME_CHANGED && last_value == 100);
+    state.volume_percent = 100;
+    jz_ui_set_state(&state);
+    tap(MIN_X, VOLUME_Y, JZ_UI_EVT_VOLUME_CHANGED);
+    assert(last_value == 0);
+    state.volume_percent = 0;
+    jz_ui_set_state(&state);
+    tap(MIN_X, VOLUME_Y, NO_EVENT);
+    assert(visible("0%"));
+
+    tap(MID_X, GAIN_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);
+    assert(last_value == 15 && visible("15 dB"));
+    state.mic_gain_db = 15;
+    jz_ui_set_state(&state);
+    tap(MAX_X, GAIN_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);
+    assert(last_value == 30);
+    state.mic_gain_db = 30;
+    jz_ui_set_state(&state);
+    tap(MIN_X, GAIN_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);
+    assert(last_value == 0);
+
+    state.volume_percent = 90;
+    state.mic_gain_db = 24;
+    jz_ui_set_state(&state);
+    before = event_count;
+    pointer_at(329, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MID_X, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MID_X, 250, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before && visible("90%"));
+    pointer_at(329, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MID_X, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    state.phase = JZ_UI_PHASE_RECORDING;
+    jz_ui_set_state(&state);
+    state.phase = JZ_UI_PHASE_IDLE;
+    jz_ui_set_state(&state);
+    pointer_at(MID_X, VOLUME_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before && visible("90%"));
+
+    for (jz_ui_phase_t phase = JZ_UI_PHASE_RECORDING; phase <= JZ_UI_PHASE_PLAYING; ++phase) {
+        state.phase = phase;
+        jz_ui_set_state(&state);
+        tap(MIN_X, VOLUME_Y, NO_EVENT);
+        tap(MAX_X, GAIN_Y, NO_EVENT);
+        if (phase == JZ_UI_PHASE_RECORDING) {
+            tap(MID_X, 148, JZ_UI_EVT_STOP);
+        }
+    }
+
+    state.phase = JZ_UI_PHASE_IDLE;
+    jz_ui_set_state(&state);
+    pointer_at(305, GAIN_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(340, GAIN_Y, LV_INDEV_STATE_PRESSED);
+    state.pairing_pending = true;
+    state.pairing_number = 7;
+    state.pairing_token = 1;
+    jz_ui_set_state(&state);
+    before = event_count;
+    pointer_at(340, GAIN_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before);
+    tap(REJECT_X, BUTTON_Y, JZ_UI_EVT_PAIR_REJECT);
+    state.pairing_pending = false;
+    jz_ui_set_state(&state);
+    assert(visible("90%") && visible("24 dB") && find_label(lv_screen_active(), "麦克风增益", false) == gain_title);
+    tap(MAX_X, GAIN_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);
+    assert(last_value == 30);
+
+    before = event_count;
+    pointer_at(329, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MID_X, VOLUME_Y, LV_INDEV_STATE_PRESSED);
+    state.page = JZ_UI_PAGE_HOME;
+    jz_ui_set_state(&state);
+    state.page = JZ_UI_PAGE_SETTINGS;
+    jz_ui_set_state(&state);
+    pointer_at(MID_X, VOLUME_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before && visible("90%"));
+    puts("Volume and microphone sliders, release-only events, limits and cancellation passed");
 }
 
 static fixture_t create_display(void)
@@ -533,6 +646,7 @@ int main(int argc, char **argv)
     jz_ui_state_t state = {.battery_percent = -1};
     pairing_cases(&state, fixture.input, argc > 1 ? argv[1] : NULL);
     repeat_cases(&state);
+    slider_cases();
 
     close_display(fixture);
     lv_deinit();

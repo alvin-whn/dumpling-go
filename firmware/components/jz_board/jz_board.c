@@ -28,10 +28,21 @@ enum {
     AUDIO_CHANNELS = 2,
     AUDIO_BLOCK_SAMPLES = JZ_BOARD_AUDIO_SAMPLE_RATE / 50,
     AUDIO_DEFAULT_VOLUME = 60,
-    AUDIO_CAPTURE_GAIN_DB = 24,
+    AUDIO_CAPTURE_DEFAULT_GAIN_DB = 24,
+    AUDIO_CAPTURE_GAIN_STEP_DB = 3,
+    AUDIO_CAPTURE_MAX_GAIN_DB = 30,
     // BSP uses six 240-frame DMA buffers at 16 kHz (90 ms of queued audio).
     AUDIO_DRAIN_MS = 100,
     AUDIO_PROBE_TIMEOUT_MS = 50,
+    ES7210_ADC12_CONTROL_REG = 0x15,
+    ES7210_ADC12_MUTE_MASK = 0x03,
+    ES7210_MIC1_GAIN_REG = 0x43,
+    ES7210_MIC2_GAIN_REG = 0x44,
+    ES7210_MIC_SELECTED = 0x10,
+    ES7210_MIC_GAIN_MASK = 0x0f,
+    ES8311_DAC_MUTE_REG = 0x31,
+    ES8311_DAC_MUTE_MASK = 0x60,
+    ES8311_DAC_VOLUME_REG = 0x32,
     DISPLAY_LOCK_TIMEOUT_MS = 1000,
     AXP2101_ADDRESS = 0x34,
     AXP2101_STATUS1 = 0x00,
@@ -72,6 +83,7 @@ static audio_codec_t speaker = {
     .create = bsp_audio_codec_speaker_init,
 };
 static audio_mode_t audio_mode;
+static uint8_t microphone_gain = AUDIO_CAPTURE_DEFAULT_GAIN_DB;
 static uint8_t speaker_volume = AUDIO_DEFAULT_VOLUME;
 static bool playback_pending;
 static TickType_t playback_last_write;
@@ -194,6 +206,42 @@ static esp_err_t open_audio_codec(esp_codec_dev_handle_t codec)
     return err;
 }
 
+esp_err_t jz_board_capture_set_gain(uint8_t db)
+{
+    if (db > AUDIO_CAPTURE_MAX_GAIN_DB || db % AUDIO_CAPTURE_GAIN_STEP_DB != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (audio_mode != AUDIO_IDLE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    microphone_gain = db;
+    return ESP_OK;
+}
+
+static esp_err_t verify_microphone_gain(void)
+{
+    int mic1;
+    int mic2;
+    int control;
+    ESP_RETURN_ON_ERROR(esp_codec_dev_read_reg(microphone.handle, ES7210_MIC1_GAIN_REG, &mic1),
+                        TAG, "ES7210 MIC1 gain register read failed");
+    ESP_RETURN_ON_ERROR(esp_codec_dev_read_reg(microphone.handle, ES7210_MIC2_GAIN_REG, &mic2),
+                        TAG, "ES7210 MIC2 gain register read failed");
+    ESP_RETURN_ON_ERROR(esp_codec_dev_read_reg(microphone.handle, ES7210_ADC12_CONTROL_REG, &control),
+                        TAG, "ES7210 ADC12 control register read failed");
+
+    const int mask = ES7210_MIC_SELECTED | ES7210_MIC_GAIN_MASK;
+    const int expected = ES7210_MIC_SELECTED | (microphone_gain / AUDIO_CAPTURE_GAIN_STEP_DB);
+    if ((mic1 & mask) != expected || (mic2 & mask) != expected || (control & ES7210_ADC12_MUTE_MASK) != 0) {
+        ESP_LOGE(TAG, "ES7210 capture settings differ: gain_db=%u, mic1=0x%02x, mic2=0x%02x, adc12=0x%02x",
+                 (unsigned)microphone_gain, (unsigned)mic1, (unsigned)mic2, (unsigned)control);
+        return ESP_ERR_INVALID_STATE;
+    }
+    ESP_LOGI(TAG, "ES7210 capture: gain_db=%u, mic1=0x%02x, mic2=0x%02x, adc12=0x%02x",
+             (unsigned)microphone_gain, (unsigned)mic1, (unsigned)mic2, (unsigned)control);
+    return ESP_OK;
+}
+
 esp_err_t jz_board_capture_start(void)
 {
     if (audio_mode == AUDIO_CAPTURING) {
@@ -204,7 +252,11 @@ esp_err_t jz_board_capture_start(void)
     }
     ESP_RETURN_ON_ERROR(ensure_audio_codec(&microphone), TAG, "Cannot start capture");
     ESP_RETURN_ON_ERROR(open_audio_codec(microphone.handle), TAG, "ES7210 open failed");
-    esp_err_t err = esp_codec_dev_set_in_gain(microphone.handle, AUDIO_CAPTURE_GAIN_DB);
+    esp_err_t err = esp_codec_dev_set_in_gain(microphone.handle, microphone_gain);
+    if (err == ESP_OK) {
+        // esp_codec_dev_set_in_gain discards the ES7210 gain-write result.
+        err = verify_microphone_gain();
+    }
     if (err != ESP_OK) {
         esp_codec_dev_close(microphone.handle);
         return err;
@@ -215,6 +267,35 @@ esp_err_t jz_board_capture_start(void)
 
 esp_err_t jz_board_capture_read(int16_t *samples, size_t sample_count)
 {
+    return jz_board_capture_read_with_stats(samples, sample_count, NULL);
+}
+
+static void measure_capture_channel(const int16_t *channel, size_t count, unsigned *peak_ac, size_t *clipped)
+{
+    int32_t sum = 0;
+    for (size_t i = 0; i < count; ++i) {
+        int16_t value = channel[AUDIO_CHANNELS * i];
+        sum += value;
+        *clipped += value == INT16_MIN || value == INT16_MAX;
+    }
+    const int32_t mean = sum / (int32_t)count;
+    uint32_t deviation = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const int32_t centered = channel[AUDIO_CHANNELS * i] - mean;
+        deviation += (uint32_t)(centered >= 0 ? centered : -centered);
+    }
+    const unsigned block_ac = deviation / (unsigned)count;
+    if (block_ac > *peak_ac) {
+        *peak_ac = block_ac;
+    }
+}
+
+esp_err_t jz_board_capture_read_with_stats(int16_t *samples, size_t sample_count, jz_board_capture_stats_t *stats)
+{
+    jz_board_capture_stats_t measured = {0};
+    if (stats != NULL) {
+        *stats = measured;
+    }
     if (samples == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -232,12 +313,19 @@ esp_err_t jz_board_capture_read(int16_t *samples, size_t sample_count)
         memset(stereo, 0, (size_t)bytes);
         ESP_RETURN_ON_ERROR(esp_codec_dev_read(microphone.handle, stereo, bytes),
                             TAG, "ES7210 read failed");
+        if (stats != NULL) {
+            measure_capture_channel(stereo, count, &measured.left_ac, &measured.left_clipped);
+            measure_capture_channel(stereo + 1, count, &measured.right_ac, &measured.right_clipped);
+        }
         for (size_t i = 0; i < count; i++) {
             int32_t left = stereo[AUDIO_CHANNELS * i];
             int32_t right = stereo[AUDIO_CHANNELS * i + 1];
             samples[offset + i] = (int16_t)((left + right) / AUDIO_CHANNELS);
         }
         offset += count;
+    }
+    if (stats != NULL) {
+        *stats = measured;
     }
     return ESP_OK;
 }
@@ -262,6 +350,32 @@ static esp_err_t apply_speaker_volume(uint8_t percent)
     return gpio_set_level(BSP_POWER_AMP_IO, percent > 0);
 }
 
+static esp_err_t verify_speaker_output(uint8_t percent)
+{
+    if (percent == 0) {
+        ESP_LOGI(TAG, "ES8311 playback: PA disabled, requested_volume=0");
+        return ESP_OK;
+    }
+
+    // Codec 1.5.11's volume and mute setters discard their register-write status.
+    int mute;
+    int volume;
+    ESP_RETURN_ON_ERROR(esp_codec_dev_read_reg(speaker.handle, ES8311_DAC_MUTE_REG, &mute),
+                        TAG, "ES8311 DAC mute register read failed");
+    ESP_RETURN_ON_ERROR(esp_codec_dev_read_reg(speaker.handle, ES8311_DAC_VOLUME_REG, &volume),
+                        TAG, "ES8311 DAC volume register read failed");
+    if ((mute & ES8311_DAC_MUTE_MASK) != 0 || volume == 0) {
+        ESP_LOGE(TAG, "ES8311 output silent: DAC mute=0x%02x, volume=0x%02x",
+                 (unsigned)mute, (unsigned)volume);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    // REG32 encodes -95.5 to +32.0 dB in half-dB steps.
+    ESP_LOGI(TAG, "ES8311 playback: PA enabled, requested_volume=%u, DAC mute=0x%02x, volume=0x%02x, gain_tenths_db=%d",
+             (unsigned)percent, (unsigned)mute, (unsigned)volume, 5 * volume - 955);
+    return ESP_OK;
+}
+
 esp_err_t jz_board_playback_start(void)
 {
     if (audio_mode == AUDIO_PLAYING) {
@@ -279,6 +393,9 @@ esp_err_t jz_board_playback_start(void)
         return err;
     }
     err = apply_speaker_volume(speaker_volume);
+    if (err == ESP_OK) {
+        err = verify_speaker_output(speaker_volume);
+    }
     if (err != ESP_OK) {
         gpio_set_level(BSP_POWER_AMP_IO, 0);
         esp_codec_dev_close(speaker.handle);

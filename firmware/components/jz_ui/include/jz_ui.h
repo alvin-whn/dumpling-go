@@ -25,6 +25,8 @@ typedef enum {
     JZ_UI_EVT_PAIR_REJECT,
     JZ_UI_EVT_SPEAK_AUTO,
     JZ_UI_EVT_TOGGLE_DIRECTION,
+    JZ_UI_EVT_VOLUME_CHANGED,
+    JZ_UI_EVT_MIC_GAIN_CHANGED,
 } jz_ui_event_t;
 
 typedef enum {
@@ -62,9 +64,12 @@ typedef struct {
     bool pairing_pending;
     uint32_t pairing_number;
     uint32_t pairing_token; /**< Opaque identifier supplied by the caller for this request. */
+    uint8_t volume_percent; /**< Speaker volume from 0 (muted) to 100. */
+    uint8_t mic_gain_db; /**< Microphone gain from 0 to 30 dB in 3 dB steps. */
 } jz_ui_state_t;
 
-typedef void (*jz_ui_event_cb_t)(jz_ui_event_t event, void *ctx);
+/** Slider events supply the selected percent or dB. Other events supply zero. */
+typedef void (*jz_ui_event_cb_t)(jz_ui_event_t event, uint8_t value, void *ctx);
 
 /** Start the UI under the default display lock. False permits a retry. Repeated success updates the callback. */
 bool jz_ui_init(jz_ui_event_cb_t cb, void *ctx);

@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "nvs_flash.h"
 #endif
 
@@ -30,7 +31,16 @@ enum {
     RECORD_FRAMES = 600,
     DIAGNOSTIC_FRAMES = 200,
     PLAY_FRAMES = 1200,
-    TONE_FRAMES = 12,
+    TONE_FRAMES = 50,
+    REPLAY_CUE_FRAMES = 10,
+    TONE_FREQUENCY_HZ = 880,
+    TONE_PEAK_PCM = 10000,
+    SPEAKER_VOLUME_DEFAULT = 90,
+    SPEAKER_VOLUME_MAX = 100,
+    MIC_GAIN_DEFAULT_DB = 24,
+    MIC_GAIN_MAX_DB = 30,
+    MIC_GAIN_STEP_DB = 3,
+    VOICE_MIN_AC = 380,
     BLE_QUEUE_DEPTH = 40,
     TOUCH_QUEUE_DEPTH = 8,
     UPLOAD_BUDGET = 16,
@@ -85,6 +95,7 @@ typedef struct {
 
 typedef struct {
     jz_ui_event_t action;
+    uint8_t value;
     uint32_t pairing_generation;
     uint32_t pairing_number;
 } touch_event_t;
@@ -101,6 +112,7 @@ typedef struct {
     QueueHandle_t touches;
     QueueHandle_t control_completions;
     QueueHandle_t audio_failures;
+    nvs_handle_t settings;
     jz_ui_state_t ui;
     jz_ble_link_t link;
     app_mode_t mode;
@@ -154,6 +166,11 @@ typedef struct {
     bool voice_seen;
     unsigned voiced_frames;
     unsigned quiet_frames;
+    jz_board_capture_stats_t diagnostic_input;
+    unsigned diagnostic_mono_ac;
+    unsigned diagnostic_voice_frames;
+    unsigned diagnostic_replay_ac;
+    uint8_t diagnostic_cue_at;
 
     uint16_t expected;
     uint16_t downlink_credit;
@@ -164,6 +181,9 @@ typedef struct {
 } app_t;
 
 static const char *const TAG = "dumpling_go";
+static const char *const SETTINGS_NAMESPACE = "jz_settings";
+static const char *const SPEAKER_VOLUME_KEY = "speaker_volume";
+static const char *const MIC_GAIN_KEY = "mic_gain_db";
 
 static int64_t now_ms(void)
 {
@@ -174,6 +194,61 @@ static void show_status(app_t *app, const char *text)
 {
     app->ui.status = text;
     app->ui_dirty = true;
+}
+
+static uint8_t load_audio_setting(nvs_handle_t settings, const char *key,
+                                  uint8_t fallback, uint8_t max, uint8_t step)
+{
+    uint8_t saved;
+    esp_err_t err = nvs_get_u8(settings, key, &saved);
+    if (err == ESP_OK && saved <= max && saved % step == 0) {
+        return saved;
+    }
+    if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "Invalid or unreadable audio setting: %s", key);
+    }
+    return fallback;
+}
+
+static void load_audio_settings(app_t *app)
+{
+    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &app->settings);
+    if (err != ESP_OK) {
+        app->settings = 0;
+        ESP_LOGW(TAG, "Could not open device settings: %s", esp_err_to_name(err));
+        return;
+    }
+    app->ui.volume_percent = load_audio_setting(app->settings, SPEAKER_VOLUME_KEY,
+        SPEAKER_VOLUME_DEFAULT, SPEAKER_VOLUME_MAX, 1);
+    app->ui.mic_gain_db = load_audio_setting(app->settings, MIC_GAIN_KEY,
+        MIC_GAIN_DEFAULT_DB, MIC_GAIN_MAX_DB, MIC_GAIN_STEP_DB);
+}
+
+static void update_audio_setting(app_t *app, bool speaker, uint8_t value)
+{
+    uint8_t *current = speaker ? &app->ui.volume_percent : &app->ui.mic_gain_db;
+    if (*current == value) {
+        return;
+    }
+    const char *key = speaker ? SPEAKER_VOLUME_KEY : MIC_GAIN_KEY;
+    esp_err_t err = speaker ? jz_board_playback_set_volume(value) : jz_board_capture_set_gain(value);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not change %s: %s", key, esp_err_to_name(err));
+        app->ui_dirty = true;
+        return;
+    }
+    *current = value;
+    app->ui_dirty = true;
+    ESP_LOGI(TAG, "Audio setting %s set to %u", key, (unsigned)value);
+    if (app->settings != 0) {
+        err = nvs_set_u8(app->settings, key, value);
+        if (err == ESP_OK) {
+            err = nvs_commit(app->settings);
+        }
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Could not save %s: %s", key, esp_err_to_name(err));
+        }
+    }
 }
 
 static bool pairing_visible(const app_t *app)
@@ -549,6 +624,9 @@ static void start_capture(app_t *app, bool is_local_test, uint8_t source)
     app->mode = APP_RECORD;
     app->deadline = now_ms() + 15000;
     if (is_local_test) {
+        app->diagnostic_input = (jz_board_capture_stats_t){0};
+        app->diagnostic_mono_ac = 0;
+        app->diagnostic_voice_frames = 0;
         show_status(app, "正在录音，约 4 秒后回放");
         return;
     }
@@ -578,6 +656,8 @@ static void start_playback(app_t *app, bool tone)
         return;
     }
     app->play_at = 0;
+    app->diagnostic_cue_at = 0;
+    app->diagnostic_replay_ac = 0;
     app->mode = tone ? APP_TONE : APP_PLAY;
     app->deadline = now_ms() + 30000;
     app->transfer_limit = 0;
@@ -598,6 +678,12 @@ static void finish_capture(app_t *app)
         return;
     }
     if (app->turn == 0) {
+        ESP_LOGI(TAG, "Local mic: frames=%u gain_db=%u left_ac=%u right_ac=%u mono_ac=%u "
+                 "voice_level_frames=%u left_clipped=%u right_clipped=%u",
+                 (unsigned)app->frames, (unsigned)app->ui.mic_gain_db,
+                 app->diagnostic_input.left_ac, app->diagnostic_input.right_ac,
+                 app->diagnostic_mono_ac, app->diagnostic_voice_frames,
+                 (unsigned)app->diagnostic_input.left_clipped, (unsigned)app->diagnostic_input.right_clipped);
         app->replay = app->frames;
         start_playback(app, false);
         return;
@@ -606,7 +692,7 @@ static void finish_capture(app_t *app)
     show_status(app, "正在传输");
 }
 
-static bool voice_present(const int16_t samples[JZ_AUDIO_FRAME_SAMPLES])
+static unsigned frame_ac_level(const int16_t samples[JZ_AUDIO_FRAME_SAMPLES])
 {
     int32_t sum = 0;
     for (size_t i = 0; i < JZ_AUDIO_FRAME_SAMPLES; ++i) {
@@ -618,21 +704,38 @@ static bool voice_present(const int16_t samples[JZ_AUDIO_FRAME_SAMPLES])
         int32_t delta = (int32_t)samples[i] - mean;
         energy += delta >= 0 ? delta : -delta;
     }
-    return energy / JZ_AUDIO_FRAME_SAMPLES >= 380;
+    return (unsigned)(energy / JZ_AUDIO_FRAME_SAMPLES);
 }
 
 static void capture_step(app_t *app)
 {
-    esp_err_t err = jz_board_capture_read(app->pcm, JZ_AUDIO_FRAME_SAMPLES);
+    const bool diagnostic = app->turn == 0;
+    jz_board_capture_stats_t input;
+    esp_err_t err = diagnostic
+        ? jz_board_capture_read_with_stats(app->pcm, JZ_AUDIO_FRAME_SAMPLES, &input)
+        : jz_board_capture_read(app->pcm, JZ_AUDIO_FRAME_SAMPLES);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Microphone read failed: %s", esp_err_to_name(err));
         cancel(app, JZ_CANCEL_AUDIO, "读取麦克风失败");
         return;
     }
     jz_adpcm_encode(app->pcm, app->audio[app->frames++]);
-    bool diagnostic = app->turn == 0;
-    if (!diagnostic) {
-        if (voice_present(app->pcm)) {
+    unsigned level = frame_ac_level(app->pcm);
+    if (diagnostic) {
+        if (input.left_ac > app->diagnostic_input.left_ac) {
+            app->diagnostic_input.left_ac = input.left_ac;
+        }
+        if (input.right_ac > app->diagnostic_input.right_ac) {
+            app->diagnostic_input.right_ac = input.right_ac;
+        }
+        app->diagnostic_input.left_clipped += input.left_clipped;
+        app->diagnostic_input.right_clipped += input.right_clipped;
+        if (level > app->diagnostic_mono_ac) {
+            app->diagnostic_mono_ac = level;
+        }
+        app->diagnostic_voice_frames += level >= VOICE_MIN_AC;
+    } else {
+        if (level >= VOICE_MIN_AC) {
             if (app->voiced_frames < VOICE_START_FRAMES) {
                 ++app->voiced_frames;
             }
@@ -718,23 +821,39 @@ static void complete_turn(app_t *app, const char *status)
 
 static void playback_step(app_t *app)
 {
-    bool tone = app->mode == APP_TONE;
-    if (tone) {
+    const bool tone = app->mode == APP_TONE;
+    const bool diagnostic = app->ui.page == JZ_UI_PAGE_SETTINGS;
+    const bool cue = diagnostic && !tone && app->diagnostic_cue_at < REPLAY_CUE_FRAMES;
+    if (tone || cue) {
+        const float phase_step = 2.0f * 3.14159265358979323846f *
+                                 TONE_FREQUENCY_HZ / JZ_BOARD_AUDIO_SAMPLE_RATE;
+        const unsigned frame = tone ? app->play_at : app->diagnostic_cue_at;
+        const unsigned frames = tone ? TONE_FRAMES : REPLAY_CUE_FRAMES;
         for (size_t i = 0; i < JZ_AUDIO_FRAME_SAMPLES; ++i) {
-            float sample = app->play_at * JZ_AUDIO_FRAME_SAMPLES + i;
-            float fraction = sample / (TONE_FRAMES * JZ_AUDIO_FRAME_SAMPLES);
+            float sample = frame * JZ_AUDIO_FRAME_SAMPLES + i;
+            float fraction = sample / (frames * JZ_AUDIO_FRAME_SAMPLES);
             float envelope = fminf(fminf(fraction * 20.0f, (1.0f - fraction) * 16.0f), 1.0f);
-            app->pcm[i] = (int16_t)(4500.0f * envelope * sinf(sample * 0.1727875959f));
+            app->pcm[i] = (int16_t)(TONE_PEAK_PCM * envelope * sinf(sample * phase_step));
         }
     } else if (!jz_adpcm_decode(app->audio[app->play_at], app->pcm)) {
         app->replay = 0;
         cancel(app, JZ_CANCEL_WIRE, "音频格式无效");
         return;
     }
+    if (diagnostic && !tone && !cue) {
+        unsigned level = frame_ac_level(app->pcm);
+        if (level > app->diagnostic_replay_ac) {
+            app->diagnostic_replay_ac = level;
+        }
+    }
     esp_err_t err = jz_board_playback_write(app->pcm, JZ_AUDIO_FRAME_SAMPLES);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Speaker write failed: %s", esp_err_to_name(err));
         cancel(app, JZ_CANCEL_AUDIO, "扬声器播放失败");
+        return;
+    }
+    if (cue) {
+        ++app->diagnostic_cue_at;
         return;
     }
     if (++app->play_at == (tone ? TONE_FRAMES : app->replay)) {
@@ -746,8 +865,20 @@ static void playback_step(app_t *app)
             cancel(app, JZ_CANCEL_AUDIO, "扬声器播放失败");
             return;
         }
-        bool diagnostic = app->ui.page == JZ_UI_PAGE_SETTINGS;
-        complete_turn(app, diagnostic ? (tone ? "测试音已播放" : "录音已回放") : "可以继续下一句");
+        if (diagnostic) {
+            ESP_LOGI(TAG, "Local %s test completed at %u%% volume, replay_ac=%u",
+                     tone ? "tone" : "record/playback", (unsigned)app->ui.volume_percent,
+                     app->diagnostic_replay_ac);
+            const char *status = tone ? "测试音已播放" : "录音已回放";
+            if (app->ui.volume_percent == 0) {
+                status = "音量为 0%，请调高音量";
+            } else if (!tone && app->diagnostic_voice_frames < VOICE_START_FRAMES) {
+                status = "收音太轻，请重试";
+            }
+            complete_turn(app, status);
+        } else {
+            complete_turn(app, "可以继续下一句");
+        }
     }
 }
 
@@ -1034,7 +1165,7 @@ static void receive_control(app_t *app, const uint8_t *value, size_t size)
     }
 }
 
-static void on_touch(app_t *app, jz_ui_event_t touch)
+static void on_touch(app_t *app, jz_ui_event_t touch, uint8_t value)
 {
     if (app->dimmed) {
         display_active(app);
@@ -1090,6 +1221,12 @@ static void on_touch(app_t *app, jz_ui_event_t touch)
             start_playback(app, true);
         }
         break;
+    case JZ_UI_EVT_VOLUME_CHANGED:
+    case JZ_UI_EVT_MIC_GAIN_CHANGED:
+        if (app->ui.page == JZ_UI_PAGE_SETTINGS && app->mode == APP_IDLE) {
+            update_audio_setting(app, touch == JZ_UI_EVT_VOLUME_CHANGED, value);
+        }
+        break;
     case JZ_UI_EVT_STOP:
         if (app->mode == APP_RECORD) {
             finish_capture(app);
@@ -1142,7 +1279,7 @@ static void on_queued_touch(app_t *app, const touch_event_t *touch)
         return;
     }
     if (!pairing_visible(app)) {
-        on_touch(app, touch->action);
+        on_touch(app, touch->action, touch->value);
     }
 }
 
@@ -1158,11 +1295,12 @@ static void on_ble_event(app_t *app, const ble_event_t *event)
     }
 }
 
-static void ui_callback(jz_ui_event_t touch, void *context)
+static void ui_callback(jz_ui_event_t touch, uint8_t value, void *context)
 {
     app_t *app = context;
     const touch_event_t event = {
         .action = touch,
+        .value = value,
         .pairing_generation = app->displayed_pairing_generation,
         .pairing_number = app->displayed_pairing_number,
     };
@@ -1325,6 +1463,8 @@ static bool initialize_app(app_t *app)
     }
     init_queues(app);
     app->ui.battery_percent = -1;
+    app->ui.volume_percent = SPEAKER_VOLUME_DEFAULT;
+    app->ui.mic_gain_db = MIC_GAIN_DEFAULT_DB;
     show_status(app, "等待手机连接");
     // Pairing callbacks require a live main task and a working display.
     if (!start_ui(app)) {
@@ -1336,6 +1476,7 @@ static bool initialize_app(app_t *app)
     }
     err = nvs_flash_init();
     if (err == ESP_OK) {
+        load_audio_settings(app);
         err = jz_ble_init(ble_callback, app);
     }
     app->ble_enabled = err == ESP_OK;
@@ -1345,7 +1486,8 @@ static bool initialize_app(app_t *app)
     }
 
     jz_board_display_set_brightness(ACTIVE_BRIGHTNESS);
-    jz_board_playback_set_volume(55);
+    jz_board_playback_set_volume(app->ui.volume_percent);
+    jz_board_capture_set_gain(app->ui.mic_gain_db);
     display_active(app);
     battery_update(app);
     render(app);

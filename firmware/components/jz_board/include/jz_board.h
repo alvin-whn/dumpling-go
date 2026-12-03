@@ -19,6 +19,13 @@ typedef struct {
     bool present;
 } jz_board_battery_t;
 
+typedef struct {
+    unsigned left_ac;   /* Maximum block mean absolute deviation from that channel's mean. */
+    unsigned right_ac;
+    size_t left_clipped; /* Samples at either 16-bit rail, counted over the whole read. */
+    size_t right_clipped;
+} jz_board_capture_stats_t;
+
 /* Initialize before creating the application tasks. A failed display start requires a reboot. */
 esp_err_t jz_board_init(void);
 
@@ -31,7 +38,11 @@ esp_err_t jz_board_display_set_brightness(uint8_t percent);
  * The codec library may block up to one second for each I2S DMA wait.
  */
 esp_err_t jz_board_capture_start(void);
+/* While audio is idle, set the next recording's gain to 0–30 dB in 3 dB steps. Default 24 dB. */
+esp_err_t jz_board_capture_set_gain(uint8_t db);
 esp_err_t jz_board_capture_read(int16_t *samples, size_t sample_count);
+/* The PCM is the same mono mix as capture_read. Optional raw stereo statistics are zero on error. */
+esp_err_t jz_board_capture_read_with_stats(int16_t *samples, size_t sample_count, jz_board_capture_stats_t *stats);
 esp_err_t jz_board_capture_stop(void);
 
 esp_err_t jz_board_playback_start(void);
