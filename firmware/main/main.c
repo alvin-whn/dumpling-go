@@ -42,9 +42,15 @@ enum {
     MIC_GAIN_STEP_DB = 3,
     VOICE_MIN_AC = 380,
     REPLAY_GAIN_UNIT = 256,
-    REPLAY_GAIN_MAX = 4 * REPLAY_GAIN_UNIT,
-    REPLAY_TARGET_AC = 4800,
+    REPLAY_GAIN_MAX = 8 * REPLAY_GAIN_UNIT,
+    REPLAY_TARGET_AC = 6000,
+    REPLAY_LEVEL_FLOOR = 128,
+    REPLAY_LEVEL_FRAMES = 12,
+    REPLAY_LEVEL_MIN_FRAMES = 5,
+    REPLAY_LIMIT_KNEE = 18000,
     REPLAY_PEAK_LIMIT = 24000,
+    REPLAY_DC_Q = 256,
+    REPLAY_DC_PERIOD = 24,
     BLE_QUEUE_DEPTH = 40,
     TOUCH_QUEUE_DEPTH = 8,
     UPLOAD_BUDGET = 16,
@@ -177,6 +183,8 @@ typedef struct {
     unsigned diagnostic_replay_ac;
     unsigned diagnostic_output_ac;
     unsigned diagnostic_gain;
+    unsigned diagnostic_level_ac;
+    int32_t diagnostic_dc_q8;
     uint8_t diagnostic_cue_at;
 
     uint16_t expected;
@@ -667,39 +675,72 @@ static void start_playback(app_t *app, bool tone)
     app->diagnostic_cue_at = 0;
     app->diagnostic_replay_ac = 0;
     app->diagnostic_output_ac = 0;
+    app->diagnostic_dc_q8 = 0;
     app->mode = tone ? APP_TONE : APP_PLAY;
     app->deadline = now_ms() + 30000;
     app->transfer_limit = 0;
     show_status(app, tone ? "正在播放测试音" : "正在播报");
 }
 
+static int32_t replay_without_dc(int16_t sample, int32_t *dc_q8)
+{
+    // Continuous one-pole high-pass near 110 Hz at the 16 kHz replay rate.
+    *dc_q8 += ((int32_t)sample * REPLAY_DC_Q - *dc_q8) / REPLAY_DC_PERIOD;
+    return (int32_t)sample - *dc_q8 / REPLAY_DC_Q;
+}
+
 static unsigned diagnostic_replay_gain(app_t *app)
 {
-    if (app->diagnostic_voice_frames < VOICE_START_FRAMES || app->diagnostic_mono_ac >= REPLAY_TARGET_AC) {
-        return REPLAY_GAIN_UNIT;
-    }
-    unsigned peak = 0;
+    unsigned loudest[REPLAY_LEVEL_FRAMES] = {0};
+    unsigned active_frames = 0;
+    int32_t dc_q8 = 0;
+    app->diagnostic_level_ac = 0;
     for (uint16_t frame = 0; frame < app->frames; ++frame) {
         if (!jz_adpcm_decode(app->audio[frame], app->pcm)) {
             return REPLAY_GAIN_UNIT;
         }
+        unsigned total = 0;
         for (size_t i = 0; i < JZ_AUDIO_FRAME_SAMPLES; ++i) {
-            int sample = app->pcm[i];
-            unsigned magnitude = (unsigned)(sample < 0 ? -sample : sample);
-            if (magnitude > peak) {
-                peak = magnitude;
+            const int32_t sample = replay_without_dc(app->pcm[i], &dc_q8);
+            total += (unsigned)(sample < 0 ? -sample : sample);
+        }
+        unsigned level = total / JZ_AUDIO_FRAME_SAMPLES;
+        if (level < REPLAY_LEVEL_FLOOR) {
+            continue;
+        }
+        ++active_frames;
+        for (size_t i = 0; i < REPLAY_LEVEL_FRAMES && level > loudest[REPLAY_LEVEL_FRAMES - 1]; ++i) {
+            if (level > loudest[i]) {
+                const unsigned displaced = loudest[i];
+                loudest[i] = level;
+                level = displaced;
             }
         }
     }
-    if (peak == 0 || peak >= REPLAY_PEAK_LIMIT) {
+    if (active_frames < REPLAY_LEVEL_MIN_FRAMES) {
         return REPLAY_GAIN_UNIT;
     }
-    unsigned gain = REPLAY_TARGET_AC * REPLAY_GAIN_UNIT / app->diagnostic_mono_ac;
-    unsigned headroom = REPLAY_PEAK_LIMIT * REPLAY_GAIN_UNIT / peak;
-    if (gain > headroom) {
-        gain = headroom;
+    // For normal-length clips, use the level sustained by roughly 240 ms of
+    // audio. For a short clip, use its active-frame median instead.
+    const unsigned rank = active_frames >= REPLAY_LEVEL_FRAMES ? REPLAY_LEVEL_FRAMES - 1 : active_frames / 2;
+    app->diagnostic_level_ac = loudest[rank];
+    if (app->diagnostic_level_ac >= REPLAY_TARGET_AC) {
+        return REPLAY_GAIN_UNIT;
     }
+    const unsigned gain = REPLAY_TARGET_AC * REPLAY_GAIN_UNIT / app->diagnostic_level_ac;
     return gain < REPLAY_GAIN_MAX ? gain : REPLAY_GAIN_MAX;
+}
+
+static int16_t diagnostic_replay_sample(int16_t sample, int32_t *dc_q8, unsigned gain)
+{
+    const int32_t output = replay_without_dc(sample, dc_q8) * (int32_t)gain / REPLAY_GAIN_UNIT;
+    unsigned magnitude = (unsigned)(output < 0 ? -output : output);
+    if (magnitude > REPLAY_LIMIT_KNEE) {
+        const unsigned excess = magnitude - REPLAY_LIMIT_KNEE;
+        const unsigned headroom = REPLAY_PEAK_LIMIT - REPLAY_LIMIT_KNEE;
+        magnitude = REPLAY_LIMIT_KNEE + headroom * excess / (headroom + excess);
+    }
+    return (int16_t)(output < 0 ? -(int32_t)magnitude : (int32_t)magnitude);
 }
 
 static void finish_capture(app_t *app)
@@ -920,12 +961,10 @@ static void playback_step(app_t *app)
         if (level > app->diagnostic_replay_ac) {
             app->diagnostic_replay_ac = level;
         }
-        if (app->diagnostic_gain > REPLAY_GAIN_UNIT) {
-            for (size_t i = 0; i < JZ_AUDIO_FRAME_SAMPLES; ++i) {
-                app->pcm[i] = (int16_t)((int32_t)app->pcm[i] * (int32_t)app->diagnostic_gain / REPLAY_GAIN_UNIT);
-            }
-            level = frame_ac_level(app->pcm);
+        for (size_t i = 0; i < JZ_AUDIO_FRAME_SAMPLES; ++i) {
+            app->pcm[i] = diagnostic_replay_sample(app->pcm[i], &app->diagnostic_dc_q8, app->diagnostic_gain);
         }
+        level = frame_ac_level(app->pcm);
         if (level > app->diagnostic_output_ac) {
             app->diagnostic_output_ac = level;
         }
@@ -950,14 +989,15 @@ static void playback_step(app_t *app)
             return;
         }
         if (diagnostic) {
-            ESP_LOGI(TAG, "Local %s test completed at %u%% volume, replay_ac=%u output_ac=%u gain_percent=%u",
+            ESP_LOGI(TAG, "Local %s test completed at %u%% volume, replay_ac=%u output_ac=%u gain_percent=%u sustained_ac=%u",
                      tone ? "tone" : "record/playback", (unsigned)app->ui.volume_percent,
                      app->diagnostic_replay_ac, app->diagnostic_output_ac,
-                     tone ? 100u : app->diagnostic_gain * 100 / REPLAY_GAIN_UNIT);
+                     tone ? 100u : app->diagnostic_gain * 100 / REPLAY_GAIN_UNIT,
+                     tone ? 0u : app->diagnostic_level_ac);
             const char *status = tone ? "测试音已播放" : "录音已回放";
             if (app->ui.volume_percent == 0) {
                 status = "音量为 0%，请调高音量";
-            } else if (!tone && app->diagnostic_voice_frames < VOICE_START_FRAMES) {
+            } else if (!tone && app->diagnostic_level_ac == 0) {
                 status = "收音太轻，请重试";
             }
             complete_turn(app, status);

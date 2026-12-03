@@ -13,6 +13,7 @@ static struct {
     esp_err_t stop_result;
     bool voice;
     unsigned reference_hz;
+    unsigned reference_peak;
     unsigned control_sends;
     unsigned audio_sends;
     unsigned disconnects;
@@ -23,6 +24,7 @@ static struct {
     uint8_t mic_gain_db;
     unsigned playback_samples;
     unsigned playback_peak;
+    unsigned playback_last_peak;
     unsigned battery_reads;
     unsigned board_starts;
     unsigned ble_starts;
@@ -121,7 +123,7 @@ esp_err_t jz_board_capture_read(int16_t *samples, size_t sample_count)
     for (size_t i = 0; i < sample_count; ++i) {
         if (stub.reference_hz) {
             float phase = (float)i * (6.28318530718f * stub.reference_hz / JZ_BOARD_AUDIO_SAMPLE_RATE);
-            samples[i] = (int16_t)(1800.0f * sinf(phase));
+            samples[i] = (int16_t)((float)stub.reference_peak * sinf(phase));
         } else {
             samples[i] = stub.voice ? ((i & 1) ? 1800 : -1800) : 0;
         }
@@ -181,12 +183,17 @@ esp_err_t jz_board_playback_write(const int16_t *samples, size_t count)
 {
     assert(samples != NULL && count == JZ_AUDIO_FRAME_SAMPLES);
     stub.playback_samples += count;
+    unsigned peak = 0;
     for (size_t i = 0; i < count; ++i) {
         int sample = samples[i];
         unsigned absolute = (unsigned)(sample < 0 ? -sample : sample);
-        if (absolute > stub.playback_peak) {
-            stub.playback_peak = absolute;
+        if (absolute > peak) {
+            peak = absolute;
         }
+    }
+    stub.playback_last_peak = peak;
+    if (peak > stub.playback_peak) {
+        stub.playback_peak = peak;
     }
     return ESP_OK;
 }
@@ -342,6 +349,7 @@ static void test_speaker_volume_and_diagnostics(void)
     assert(stub.playback_peak == TONE_PEAK_PCM && strcmp(app.ui.status, "测试音已播放") == 0);
 
     stub.reference_hz = 800;
+    stub.reference_peak = 1800;
     on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
     for (unsigned i = 0; i < DIAGNOSTIC_FRAMES; ++i) {
         capture_step(&app);
@@ -370,6 +378,7 @@ static void test_speaker_volume_and_diagnostics(void)
         playback_step(&app);
     }
     assert(app.mode == APP_IDLE && strcmp(app.ui.status, "收音太轻，请重试") == 0);
+    assert(stub.playback_last_peak == 0);
     free(app.audio);
 
     host_saved_volume = 255;
@@ -379,6 +388,36 @@ static void test_speaker_volume_and_diagnostics(void)
     assert(rebooted.ui.volume_percent == 90 && stub.speaker_volume == 90);
     assert(rebooted.ui.mic_gain_db == 24 && stub.mic_gain_db == 24);
     free(rebooted.audio);
+}
+
+static void test_quiet_replay_with_loud_transient(void)
+{
+    enum { QUIET_PEAK = 650, LOUD_PEAK = 30000, LOUD_FRAME = DIAGNOSTIC_FRAMES / 2 };
+    reset_environment();
+    app_t app = {0};
+    assert(initialize_app(&app));
+    on_touch(&app, JZ_UI_EVT_OPEN_SETTINGS, 0);
+    on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
+    stub.reference_hz = 800;
+    for (unsigned frame = 0; frame < DIAGNOSTIC_FRAMES; ++frame) {
+        stub.reference_peak = frame == LOUD_FRAME ? LOUD_PEAK : QUIET_PEAK;
+        capture_step(&app);
+    }
+    assert(app.mode == APP_PLAY && app.diagnostic_gain > REPLAY_GAIN_UNIT);
+    for (unsigned frame = 0; frame < REPLAY_CUE_FRAMES; ++frame) {
+        playback_step(&app);
+    }
+    stub.playback_samples = stub.playback_peak = 0;
+    for (unsigned frame = 0; frame < DIAGNOSTIC_FRAMES; ++frame) {
+        playback_step(&app);
+        if (frame == LOUD_FRAME / 2 || frame == LOUD_FRAME + LOUD_FRAME / 2) {
+            assert(stub.playback_last_peak >= 2 * QUIET_PEAK);
+        }
+    }
+    assert(app.mode == APP_IDLE && strcmp(app.ui.status, "录音已回放") == 0);
+    assert(stub.playback_samples == DIAGNOSTIC_FRAMES * JZ_AUDIO_FRAME_SAMPLES);
+    assert(stub.playback_peak <= REPLAY_PEAK_LIMIT);
+    free(app.audio);
 }
 
 static void confirm(app_t *app, uint32_t generation, esp_err_t status)
@@ -1039,6 +1078,7 @@ int main(void)
     test_setup_ack_at_deadline();
     test_startup_endurance();
     test_speaker_volume_and_diagnostics();
+    test_quiet_replay_with_loud_transient();
     test_mixed_operation_soak();
     puts("Firmware flow regressions passed");
     return 0;
