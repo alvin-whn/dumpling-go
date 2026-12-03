@@ -42,7 +42,7 @@ enum {
     MIC_GAIN_STEP_DB = 3,
     VOICE_MIN_AC = 380,
     REPLAY_GAIN_UNIT = 256,
-    REPLAY_GAIN_MAX = 8 * REPLAY_GAIN_UNIT,
+    REPLAY_GAIN_MAX = 16 * REPLAY_GAIN_UNIT,
     REPLAY_TARGET_AC = 6000,
     REPLAY_LEVEL_FLOOR = 128,
     REPLAY_LEVEL_FRAMES = 12,
@@ -738,7 +738,7 @@ static int16_t diagnostic_replay_sample(int16_t sample, int32_t *dc_q8, unsigned
     if (magnitude > REPLAY_LIMIT_KNEE) {
         const unsigned excess = magnitude - REPLAY_LIMIT_KNEE;
         const unsigned headroom = REPLAY_PEAK_LIMIT - REPLAY_LIMIT_KNEE;
-        magnitude = REPLAY_LIMIT_KNEE + headroom * excess / (headroom + excess);
+        magnitude = REPLAY_LIMIT_KNEE + (unsigned)((uint64_t)headroom * excess / (headroom + excess));
     }
     return (int16_t)(output < 0 ? -(int32_t)magnitude : (int32_t)magnitude);
 }

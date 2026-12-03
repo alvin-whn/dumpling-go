@@ -403,7 +403,7 @@ static void test_quiet_replay_with_loud_transient(void)
         stub.reference_peak = frame == LOUD_FRAME ? LOUD_PEAK : QUIET_PEAK;
         capture_step(&app);
     }
-    assert(app.mode == APP_PLAY && app.diagnostic_gain > REPLAY_GAIN_UNIT);
+    assert(app.mode == APP_PLAY && app.diagnostic_gain > 8 * REPLAY_GAIN_UNIT);
     for (unsigned frame = 0; frame < REPLAY_CUE_FRAMES; ++frame) {
         playback_step(&app);
     }
@@ -411,13 +411,18 @@ static void test_quiet_replay_with_loud_transient(void)
     for (unsigned frame = 0; frame < DIAGNOSTIC_FRAMES; ++frame) {
         playback_step(&app);
         if (frame == LOUD_FRAME / 2 || frame == LOUD_FRAME + LOUD_FRAME / 2) {
-            assert(stub.playback_last_peak >= 2 * QUIET_PEAK);
+            assert(stub.playback_last_peak >= 10 * QUIET_PEAK);
         }
     }
     assert(app.mode == APP_IDLE && strcmp(app.ui.status, "录音已回放") == 0);
     assert(stub.playback_samples == DIAGNOSTIC_FRAMES * JZ_AUDIO_FRAME_SAMPLES);
     assert(stub.playback_peak <= REPLAY_PEAK_LIMIT);
     free(app.audio);
+
+    // A full-scale swing after a DC offset exercises the largest limiter product.
+    int32_t dc_q8 = INT16_MIN * REPLAY_DC_Q;
+    int level = diagnostic_replay_sample(INT16_MAX, &dc_q8, REPLAY_GAIN_MAX);
+    assert(level >= REPLAY_PEAK_LIMIT - 100 && level <= REPLAY_PEAK_LIMIT);
 }
 
 static void confirm(app_t *app, uint32_t generation, esp_err_t status)
