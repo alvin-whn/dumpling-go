@@ -43,14 +43,15 @@ enum {
     VOICE_MIN_AC = 380,
     REPLAY_GAIN_UNIT = 256,
     REPLAY_GAIN_MAX = 16 * REPLAY_GAIN_UNIT,
-    REPLAY_TARGET_AC = 6000,
+    REPLAY_TARGET_AC = 8500,
     REPLAY_LEVEL_FLOOR = 128,
     REPLAY_LEVEL_FRAMES = 12,
     REPLAY_LEVEL_MIN_FRAMES = 5,
-    REPLAY_LIMIT_KNEE = 18000,
-    REPLAY_PEAK_LIMIT = 24000,
-    REPLAY_DC_Q = 256,
+    REPLAY_LIMIT_KNEE = 15000,
+    REPLAY_PEAK_LIMIT = 21000,
+    REPLAY_FILTER_SCALE = 256,
     REPLAY_DC_PERIOD = 24,
+    REPLAY_BASS_PERIOD = 5,
     BLE_QUEUE_DEPTH = 40,
     TOUCH_QUEUE_DEPTH = 8,
     UPLOAD_BUDGET = 16,
@@ -115,6 +116,12 @@ typedef struct {
     uint16_t size;
     uint16_t received;
 } transcript_t;
+
+typedef struct {
+    int32_t dc_q8;
+    int32_t bass_q8;
+    int32_t upper_q8;
+} replay_voice_filter_t;
 
 typedef struct {
     TaskHandle_t task;
@@ -184,7 +191,7 @@ typedef struct {
     unsigned diagnostic_output_ac;
     unsigned diagnostic_gain;
     unsigned diagnostic_level_ac;
-    int32_t diagnostic_dc_q8;
+    replay_voice_filter_t diagnostic_filter;
     uint8_t diagnostic_cue_at;
 
     uint16_t expected;
@@ -675,25 +682,31 @@ static void start_playback(app_t *app, bool tone)
     app->diagnostic_cue_at = 0;
     app->diagnostic_replay_ac = 0;
     app->diagnostic_output_ac = 0;
-    app->diagnostic_dc_q8 = 0;
+    app->diagnostic_filter = (replay_voice_filter_t){0};
     app->mode = tone ? APP_TONE : APP_PLAY;
     app->deadline = now_ms() + 30000;
     app->transfer_limit = 0;
     show_status(app, tone ? "正在播放测试音" : "正在播报");
 }
 
-static int32_t replay_without_dc(int16_t sample, int32_t *dc_q8)
+static int32_t shape_diagnostic_replay_sample(int16_t sample, replay_voice_filter_t *filter)
 {
-    // Continuous one-pole high-pass near 110 Hz at the 16 kHz replay rate.
-    *dc_q8 += ((int32_t)sample * REPLAY_DC_Q - *dc_q8) / REPLAY_DC_PERIOD;
-    return (int32_t)sample - *dc_q8 / REPLAY_DC_Q;
+    const int32_t input = (int32_t)sample * REPLAY_FILTER_SCALE;
+    // Remove rumble, give consonants more weight, and smooth the top of the band.
+    // Keep the filter continuous across the 20 ms ADPCM frames.
+    filter->dc_q8 += (input - filter->dc_q8) / REPLAY_DC_PERIOD;
+    const int32_t clean = input - filter->dc_q8;
+    filter->bass_q8 += (clean - filter->bass_q8) / REPLAY_BASS_PERIOD;
+    const int32_t presence = clean + 2 * (clean - filter->bass_q8);
+    filter->upper_q8 += 3 * (presence - filter->upper_q8) / 4;
+    return filter->upper_q8 / REPLAY_FILTER_SCALE;
 }
 
 static unsigned diagnostic_replay_gain(app_t *app)
 {
     unsigned loudest[REPLAY_LEVEL_FRAMES] = {0};
     unsigned active_frames = 0;
-    int32_t dc_q8 = 0;
+    replay_voice_filter_t filter = {0};
     app->diagnostic_level_ac = 0;
     for (uint16_t frame = 0; frame < app->frames; ++frame) {
         if (!jz_adpcm_decode(app->audio[frame], app->pcm)) {
@@ -701,7 +714,7 @@ static unsigned diagnostic_replay_gain(app_t *app)
         }
         unsigned total = 0;
         for (size_t i = 0; i < JZ_AUDIO_FRAME_SAMPLES; ++i) {
-            const int32_t sample = replay_without_dc(app->pcm[i], &dc_q8);
+            const int32_t sample = shape_diagnostic_replay_sample(app->pcm[i], &filter);
             total += (unsigned)(sample < 0 ? -sample : sample);
         }
         unsigned level = total / JZ_AUDIO_FRAME_SAMPLES;
@@ -731,9 +744,9 @@ static unsigned diagnostic_replay_gain(app_t *app)
     return gain < REPLAY_GAIN_MAX ? gain : REPLAY_GAIN_MAX;
 }
 
-static int16_t diagnostic_replay_sample(int16_t sample, int32_t *dc_q8, unsigned gain)
+static int16_t diagnostic_replay_sample(int16_t sample, replay_voice_filter_t *filter, unsigned gain)
 {
-    const int32_t output = replay_without_dc(sample, dc_q8) * (int32_t)gain / REPLAY_GAIN_UNIT;
+    const int32_t output = shape_diagnostic_replay_sample(sample, filter) * (int32_t)gain / REPLAY_GAIN_UNIT;
     unsigned magnitude = (unsigned)(output < 0 ? -output : output);
     if (magnitude > REPLAY_LIMIT_KNEE) {
         const unsigned excess = magnitude - REPLAY_LIMIT_KNEE;
@@ -962,7 +975,7 @@ static void playback_step(app_t *app)
             app->diagnostic_replay_ac = level;
         }
         for (size_t i = 0; i < JZ_AUDIO_FRAME_SAMPLES; ++i) {
-            app->pcm[i] = diagnostic_replay_sample(app->pcm[i], &app->diagnostic_dc_q8, app->diagnostic_gain);
+            app->pcm[i] = diagnostic_replay_sample(app->pcm[i], &app->diagnostic_filter, app->diagnostic_gain);
         }
         level = frame_ac_level(app->pcm);
         if (level > app->diagnostic_output_ac) {

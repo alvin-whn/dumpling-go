@@ -418,11 +418,38 @@ static void test_quiet_replay_with_loud_transient(void)
     assert(stub.playback_samples == DIAGNOSTIC_FRAMES * JZ_AUDIO_FRAME_SAMPLES);
     assert(stub.playback_peak <= REPLAY_PEAK_LIMIT);
     free(app.audio);
+}
+
+static unsigned diagnostic_replay_tone_level(unsigned frequency_hz)
+{
+    enum { WINDOW_SAMPLES = JZ_BOARD_AUDIO_SAMPLE_RATE / 10, SOURCE_PEAK = 1400 };
+    replay_voice_filter_t filter = {0};
+    const float phase_step = 6.28318530718f * (float)frequency_hz / JZ_BOARD_AUDIO_SAMPLE_RATE;
+    unsigned total = 0;
+    // Let the filter settle for 100 ms before measuring one equal-length window.
+    for (size_t i = 0; i < 2 * WINDOW_SAMPLES; ++i) {
+        const int16_t input = (int16_t)(SOURCE_PEAK * sinf((float)i * phase_step));
+        const int sample = diagnostic_replay_sample(input, &filter, REPLAY_GAIN_UNIT);
+        if (i >= WINDOW_SAMPLES) {
+            total += (unsigned)(sample < 0 ? -sample : sample);
+        }
+    }
+    return total / WINDOW_SAMPLES;
+}
+
+static void test_diagnostic_speech_presence_filter(void)
+{
+    const unsigned low_level = diagnostic_replay_tone_level(80);
+    const unsigned speech_level = diagnostic_replay_tone_level(1000);
+    assert(speech_level >= 1000 && 2 * speech_level >= 5 * low_level);
 
     // A full-scale swing after a DC offset exercises the largest limiter product.
-    int32_t dc_q8 = INT16_MIN * REPLAY_DC_Q;
-    int level = diagnostic_replay_sample(INT16_MAX, &dc_q8, REPLAY_GAIN_MAX);
-    assert(level >= REPLAY_PEAK_LIMIT - 100 && level <= REPLAY_PEAK_LIMIT);
+    replay_voice_filter_t rising = { .dc_q8 = INT16_MIN * REPLAY_FILTER_SCALE };
+    replay_voice_filter_t falling = { .dc_q8 = INT16_MAX * REPLAY_FILTER_SCALE };
+    const int positive = diagnostic_replay_sample(INT16_MAX, &rising, REPLAY_GAIN_MAX);
+    const int negative = diagnostic_replay_sample(INT16_MIN, &falling, REPLAY_GAIN_MAX);
+    assert(positive >= REPLAY_PEAK_LIMIT - 100 && positive <= REPLAY_PEAK_LIMIT);
+    assert(negative <= -(REPLAY_PEAK_LIMIT - 100) && negative >= -REPLAY_PEAK_LIMIT);
 }
 
 static void confirm(app_t *app, uint32_t generation, esp_err_t status)
@@ -1084,6 +1111,7 @@ int main(void)
     test_startup_endurance();
     test_speaker_volume_and_diagnostics();
     test_quiet_replay_with_loud_transient();
+    test_diagnostic_speech_presence_filter();
     test_mixed_operation_soak();
     puts("Firmware flow regressions passed");
     return 0;
