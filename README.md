@@ -1,121 +1,142 @@
 <div align="center">
-  <img src="assets/brand/jiaoziyou-mark.png" alt="饺子游主标。手绘繁体餃字、饺子褶边、金色挂绳和青玉圆章" width="208">
+  <img src="assets/brand/jiaoziyou-mark.png" alt="饺子游标识。金色挂绳、青玉圆章与手绘餃字" width="122">
   <h1>饺子游 · Dumpling Go</h1>
-  <p>用圆屏挂件说话、看译文和听播报的随身翻译器。</p>
+  <p>一枚能听、能显示双语字幕、也能播报译文的随身翻译挂件。</p>
+  <p><strong>普通话 ↔ 英语 / 日语 / 韩语</strong> · 1.75 英寸圆形 AMOLED · iPhone / Android 伴侣 App</p>
   <p>
-    <a href="https://github.com/alvin-whn/dumpling-go/actions/runs/47040736516/artifacts/15687823883">下载 dev.9 测试固件</a> ·
-    <a href="https://github.com/alvin-whn/dumpling-go/releases/download/mobile-v0.1.0-beta.1/dumpling-go-android-v0.1.0-beta.1.apk">下载 Android APK</a> ·
-    <a href="#2-安装-iphone-app">iPhone 安装</a> ·
-    <a href="#下载与安装">详细教程</a>
+    <a href="#圆屏界面">圆屏界面</a> ·
+    <a href="#挂件对话">对话流程</a> ·
+    <a href="#下载与安装">下载与安装</a> ·
+    <a href="#样机实拍">样机实拍</a> · <a href="#测试记录">测试记录</a>
   </p>
 </div>
 
-各版本的修改原因、验证结果和待测项目见 [版本记录](CHANGELOG.md)。下载区保留已发布的安装包，新版源码的验证状态以版本记录为准。
+## 圆屏界面
 
-## 下载与安装
+**目前样机运行 v0.1.0-dev.15。** 开机时，金色和青玉色弧光点亮「餃」护符。约 2.1 秒后，徽章缩入首页顶部，轻点屏幕可跳过过场。首页直接选择语言和起始方向，「关于」收录项目链接、许可证和硬件致谢。
 
-| 平台 | 文件与要求 |
-| --- | --- |
-| 挂件固件 | Waveshare ESP32-S3-Touch-AMOLED-1.75C（SKU 33691 或 33692）。[下载 v0.1.0-dev.9 测试包](https://github.com/alvin-whn/dumpling-go/actions/runs/47040736516/artifacts/15687823883)（需登录 GitHub） · [下载 v0.1.0-dev.6 预发行包](https://github.com/alvin-whn/dumpling-go/releases/download/v0.1.0-dev.6/dumpling-go-175c-v0.1.0-dev.6.zip) · [真机验收记录](firmware/README.md#真机验收记录) |
-| iPhone App | iOS 18 或以上。可使用下文的 Xcode 真机安装方法，或 [下载 Mac 模拟器包](https://github.com/alvin-whn/dumpling-go/releases/download/mobile-v0.1.0-beta.1/dumpling-go-ios-simulator.zip)。公开 iPhone 安装链接由 Apple TestFlight 或 App Store 提供，发布后会在 Releases 标明。 |
-| Android App | Android 13 或以上。从 [手机端发布页](https://github.com/alvin-whn/dumpling-go/releases/tag/mobile-v0.1.0-beta.1) 下载签名的 `dumpling-go-android-v0.1.0-beta.1.apk`。自动方向需要 Android 14 或以上及兼容的端上识别服务。 |
+| 开机动画 | 语言首页 | 关于 |
+| :---: | :---: | :---: |
+| <img src="assets/brand/jiaoziyou-boot.gif" width="240" alt="开机动画，双弧点亮护符，徽章随后缩入首页"> | <img src="docs/media/pendant-v015/home.png" width="240" alt="挂件首页，包含中文、外语、互换及实时翻译按钮"> | <img src="docs/media/pendant-v015/about.png" width="240" alt="关于页，显示 ESP32-S3、微雪 Waveshare 与出品方致谢"> |
+| 点按可跳过 | 选择英语、日语或韩语 | 出品、项目与硬件信息 |
 
-### 1. 刷写 1.75C 挂件固件
-
-1. 确认板卡背面标的是 **ESP32-S3-Touch-AMOLED-1.75C**，用支持数据传输的 USB-C 线连接电脑。Windows 在「设备管理器 → 端口」查找 `COM` 编号。macOS 或 Linux 可在连接前后对比 `ls /dev/cu.*` 或 `ls /dev/ttyACM*`。
-2. 解压发布包并在解压目录打开终端。包内包括合并镜像 `dumpling-go-175c.bin`、`SHA256SUMS` 和许可文件。在 Windows 执行 `Get-FileHash .\dumpling-go-175c.bin -Algorithm SHA256`，与清单中的值比对。Linux 可用 `sha256sum -c SHA256SUMS`，macOS 可用 `shasum -a 256 -c SHA256SUMS`。
-3. 安装 Python 3.11 或 3.12，然后安装刷机工具。允许先读取原板完整 Flash 备份。把以下示例中的 `COM5` 换成上一步找到的实际串口。
-
-   ```sh
-   python -m pip install esptool==4.11.0
-   python -m esptool --chip esp32s3 --port COM5 --baud 460800 read_flash 0x0 ALL waveshare-175c-backup.bin
-   ```
-4. 关闭占用该串口的监视器。写入 **合并镜像**，地址为 `0x0`。等待工具报告写入和校验完成。
-
-   ```sh
-   python -m esptool --chip esp32s3 --port COM5 --baud 460800 write_flash 0x0 dumpling-go-175c.bin
-   ```
-5. 重新开机，确认手绘「餃」护符过场后进入简体中文首页。进入「设置」，用录播和音量测试检查板载麦克风和扬声器。
-6. 若串口连不上，按住 BOOT 后重新上电，等系统重新枚举串口后松开，再将刷写命令里的波特率改为 `115200`。恢复原厂时，请用同型号的官方合并镜像。 [微雪 1.75C 刷写与原厂恢复](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C/Firmware-Flashing) · [固件构建与诊断](firmware/README.md)
-
-固件 `v0.1.0-dev.7` 起，「设置」可滑动调节扬声器音量和麦克风增益。默认扬声器音量为 90%，麦克风增益为 24 dB。松手保存调整，挂件重启后恢复上次设定。扬声器调至 0% 会静音。麦克风的 0 dB 是最低增益，仍可录音。
-
-`v0.1.0-dev.9` 的首页有中英、中日和中韩三张语对卡。设置列表可上下滑动。点「扬声器音量」或「麦克风增益」进入调节页，沿粗圆环拖动，查看中间的大号数值，松手保存。「关于」中可以查看出品方和版权信息。
-
-### 2. 安装 iPhone App
-
-**TestFlight 分发。** 获得本项目的 TestFlight 邀请后，在 iPhone 的 App Store 安装 Apple 的 TestFlight，打开邀请并接受，再点「安装」。公开邀请需先由项目出品方完成 Apple 签名、提交和相应审核。GitHub 的 iOS Simulator ZIP 供 Mac 模拟器使用。 [Apple TestFlight](https://developer.apple.com/testflight/)
-
-**用 Xcode 安装到自己的 iPhone。**
-
-1. 在 Mac 安装 Xcode 26 或以上并完成首次启动。在 Xcode 的「Settings → Accounts」登录自己的 Apple 开发账户。
-2. 在 [手机端发布页](https://github.com/alvin-whn/dumpling-go/releases/tag/mobile-v0.1.0-beta.1) 下载 `Source code (zip)` 并解压。打开 `ios/DumplingGo.xcodeproj`。
-3. 选择 `DumplingGo` target 的「Signing & Capabilities」，启用自动签名并选择自己的 Team。项目默认 Bundle ID 为 `com.alvinedgecloud.dumplinggo`。使用个人 Team 测试时，如该标识无法注册，可以改成自己的唯一标识。
-4. 用 USB 将 iPhone 连接到 Mac，解锁手机并确认信任这台电脑。按系统提示启用开发者模式并重启手机。回到 Xcode，在顶部选择真实 iPhone 为运行目的地，按 `⌘R` 构建并安装。 [Apple 真机测试说明](https://developer.apple.com/documentation/xcode/running-your-app-in-simulator-or-on-a-device)
-5. 打开「饺子游」。在「翻译」页选英语、日语或韩语并点「准备语言包」。可先翻译一段输入文字。
-6. 唤醒挂件，在 iPhone 的「设备」页点「搜索附近的挂件」，选择 **Dumpling Go** 并允许蓝牙。核对两端六位数字并分别确认。首次语音会话时允许语音识别。系统需要支持当前语言对的端上识别与翻译。
-
-**在 Mac 模拟器预览。** 下载并解压上表的模拟器包。在 Xcode 中打开「Xcode → Open Developer Tool → Simulator」，启动一个 iPhone 模拟器。在解压目录的终端执行：
-
-```sh
-xcrun simctl list devices booted
-xcrun simctl install booted DumplingGo.app
-xcrun simctl launch booted com.alvinedgecloud.dumplinggo
-```
-
-模拟器可查看界面。蓝牙配对和挂件录播需要真机。 [浅色翻译页](docs/media/ios-conversation-light.png) · [深色设备页](docs/media/ios-device-dark.png)
-
-### 3. 安装 Android App
-
-1. 在 Android 手机上从 [手机端发布页](https://github.com/alvin-whn/dumpling-go/releases/tag/mobile-v0.1.0-beta.1) 下载 `dumpling-go-android-v0.1.0-beta.1.apk`。发布页同时提供 SHA-256 清单和签名指纹。
-2. 在系统的下载通知或「文件」应用中打开 APK。如果系统要求，进入当前下载来源的「允许安装此来源的应用」设置，开启后返回安装。安装完成后，可关闭该来源的安装权限。
-3. 打开「饺子游」，在「翻译」页选择语言并通过 Wi-Fi 点「准备离线语言包」。先用文字确认下载完成。
-4. 在「设备」页允许「附近设备」，搜索并连接 **Dumpling Go**，核对两端六位数字。使用挂件录音时，点「启用设备语音处理」，授予系统语音服务所需的权限。
-5. 默认端上翻译结果显示在 Android 手机上。设备页配置自己管理的兼容 HTTPS 翻译服务时，可将译文和可选播报回送到挂件。开始前请确认服务支持所选语言对。
-
-   开发者也可以打开 USB 调试并运行 `adb install -r dumpling-go-android-v0.1.0-beta.1.apk`。如果之前安装了不同签名的自建版本，Android 会拒绝覆盖；确认无需保留旧版数据后才卸载旧版。 [Android ADB 安装文档](https://developer.android.com/tools/adb#move)
+圆屏图均由对应固件的 LVGL 界面渲染。录音和翻译图使用示例状态及台词，实物核验项目见 [测试记录](#测试记录)。
 
 ## 挂件对话
 
-1. 在挂件首页选择英语、日语或韩语。dev.14 点击「实时翻译」，早期固件点「开始对话」。需要指定起始方向时，dev.14 可先点「互换」。
-2. 手机与固件支持自动方向时，双方可轮流点「开始说话」。录音检测到句末停顿后送译，也可点「结束录音」。手机根据整句录音判断当前语对中的源语言。
-3. 读到的原文与译文会回传圆屏，译文语音准备好后由挂件扬声器播报。使用 Android 默认端上服务时，译文保留在手机端。
-4. 识别不明确时请重说。设备或服务暂不支持自动方向时，可在相应界面使用「说中文」和目标语言按钮。具体支持以手机系统语音服务和真机验证为准。
+**中文字幕按句显示。** 说中文时，中文位于原文栏。说外语时，中文位于译文栏。手机连接就绪后，在挂件首页点「实时翻译」，进入对话页并开始收音。
 
-[自动对话预览](docs/media/host-ui-preview-chat-automatic.png) · [圆屏预览](docs/media/host-ui-preview-contact.png) · [BLE 应用协议](docs/ble-protocol.md) · [评奖与拍摄素材](docs/demo-video.md) · [隐私说明](docs/privacy.md)
+| ① 正在聆听 | ② 正在翻译 | ③ 正在播报 |
+| :---: | :---: | :---: |
+| <img src="docs/media/pendant-v015/translation-listening.png" width="240" alt="聆听阶段，字幕区为空，底部可以手动结束录音"> | <img src="docs/media/pendant-v015/translation-processing.png" width="240" alt="整句提交手机处理，圆屏显示正在翻译"> | <img src="docs/media/pendant-v015/translation-speaking.png" width="240" alt="播报阶段并列保留英文原文 Where is the station? 和中文译文 车站在哪里？"> |
+
+1. **说一句。** 圆屏显示「正在聆听」。检测到句末停顿后自动结束，也可以点「结束录音」。收音阶段字幕区暂空。
+2. **等译文。** 音频经蓝牙传到手机。手机完成整句识别与翻译后，挂件同时显示原文和译文。长句可在手机上看全文。
+3. **听并接着说。** 手机开启挂件播报后，挂件读出目标语译文，屏幕同时保留两种文字。播报结束后可重播，也可以开始下一轮。
+
+在支持自动方向的手机上，双方可以轮流说话，手机在选定语对内判断发言语言。也可手动选择「说中文」或目标语言。初次使用先在手机准备语言包，保持 App 在前台。
+
+[打开三阶段原尺寸合图](docs/media/pendant-v015/translation-stages.png) · [BLE 会话与数据格式](docs/ble-protocol.md)
+
+## 设备设置
+
+挂件可以离线试录和回放，并播放内置测试音。设置页还可以调节扬声器音量、麦克风增益、屏幕亮度、自动熄屏时间，并向已连接的手机请求校时。音量、增益和亮度使用圆环调节，松手保存。
+
+| 设置总览 | 扬声器音量 | 本地录播测试 |
+| :---: | :---: | :---: |
+| <img src="docs/media/pendant-v015/settings-overview.png" width="240" alt="当前固件的七项圆屏设置入口"> | <img src="docs/media/pendant-v015/audio-volume.png" width="240" alt="扬声器音量页，粗圆环和中央百分比"> | <img src="docs/media/pendant-v015/record-local-test.png" width="240" alt="本地试录时显示倒计时与结束按钮"> |
+| 音频、亮度、校时和关于 | 沿环拖动，松手保存 | 使用板载麦克风和扬声器自检 |
+
+## 手机端
+
+在手机上准备语言包、与挂件进行六位数字比对配对，并设置是否在挂件上播报译文。手机端也可以直接输入文字翻译。
+
+| iPhone · 翻译页 | iPhone · 设备页 |
+| :---: | :---: |
+| <img src="docs/media/ios-conversation-light.png" width="210" alt="iPhone 模拟器浅色翻译页"> | <img src="docs/media/ios-device-dark.png" width="210" alt="iPhone 模拟器深色设备管理页"> |
+| 语对、输入文字与译文 | 搜索、配对与挂件播报设置 |
+
+上图来自 iPhone 模拟器。Android 的手机端离线文字翻译结果在手机上查看。使用自建兼容 HTTPS 服务时，Android 可把挂件会话的译文和可用的目标语音频回送到设备。[iPhone 指南](ios/README.md) · [Android 指南](android/README.md) · [隐私说明](docs/privacy.md)
+
+## 下载与安装
+
+| 平台 | 版本与下载 |
+| --- | --- |
+| 挂件固件 | **Waveshare ESP32-S3-Touch-AMOLED-1.75C**，适用 SKU 33691、33692。[下载 v0.1.0-dev.15 固件](https://github.com/alvin-whn/dumpling-go/actions/runs/47082171791/artifacts/15707107662)（下载工件需登录 GitHub） · [固件指南](firmware/README.md) |
+| iPhone App | **iOS 18 或以上**。真机需要使用开发者团队签名安装。[iPhone 指南](ios/README.md) · [Mac 模拟器包](https://github.com/alvin-whn/dumpling-go/releases/download/mobile-v0.1.0-beta.1/dumpling-go-ios-simulator.zip) |
+| Android App | **Android 13 或以上**。[带签名的测试 APK 与校验文件](https://github.com/alvin-whn/dumpling-go/releases/tag/mobile-v0.1.0-beta.1)。自动方向还需要 Android 14 或以上及兼容的端上语音服务。 |
+
+### 1. 刷写 1.75C 挂件固件
+
+1. 核对板卡型号，用数据 USB-C 线连接电脑，确认串口。
+2. 下载并解压固件工件，按 `SHA256SUMS` 核对合并镜像 `dumpling-go-175c.bin`。按 [刷写指南](firmware/README.md#刷写合并固件) 操作，首次刷写前可保留出厂镜像。
+3. 重启后确认开机动画和语言首页。进入「设置」，分别试录、回放和播放测试音。
+
+### 2. 安装 iPhone App
+
+1. 在 Mac 用 Xcode 打开 `ios/DumplingGo.xcodeproj`，选择自己的签名团队和实际 iPhone，构建并安装。
+2. 在「翻译」页选语对，点「准备语言包」。先输入一段文字，确认当前语对可以翻译。
+3. 在「设备」页搜索 **Dumpling Go**，核对手机和挂件上的六位数字后分别确认。根据 iPhone 提示授权蓝牙与语音识别。
+
+[签名、模拟器与真机操作](ios/README.md)
+
+### 3. 安装 Android App
+
+1. 下载发布页的签名 APK，核对校验文件，安装并打开。
+2. 在「翻译」页准备离线语言包，在「设备」页允许附近设备权限并与挂件配对。
+3. 根据需要启用设备语音处理。需要把挂件会话的译文回送到圆屏时，在设备页配置并核验兼容的 HTTPS 服务。
+
+[Android 构建与服务配置](android/README.md)
+
+## 样机实拍
+
+饺子游样机基于微雪 ESP32-S3-Touch-AMOLED-1.75C。下图展示开发板原包装与开箱后的圆屏、挂绳和电池。单据上的个人信息已打码。
+
+| 微雪外盒 | 开箱与配件 |
+| :---: | :---: |
+| <img src="docs/media/pendant-v015/waveshare-package.jpg" width="384" alt="微雪硬件外盒的实物照片"> | <img src="docs/media/pendant-v015/waveshare-unboxing.jpg" width="216" alt="开箱后的圆屏样机、配件与已打码的单据"> |
+
+## 测试记录
+
+| 验证环境 | 已核对内容 |
+| --- | --- |
+| **微雪 1.75C 样机** | 2026 年 12 月 3 日，写入 dev.15 应用分区后校验成功。串口确认固件版本、正常启动、BLE 广播就绪及启动音频故障计数为 0。早期固件也已在样机上验证板载麦克风采集人声及板载扬声器回放。 |
+| **主机和 CI** | dev.15 的圆屏交互和长时回归通过，覆盖点按跳过、配对状态、显示重建及模拟计时回绕。开机、首页、设置、收音、翻译、播报和关于图均为固件界面渲染。 |
+| **手机与挂件联调** | 收音、字幕和播报图展示已实现的界面状态。iPhone 装机后的整句翻译、字幕回传和板载播报联调待记录。 |
+
+[逐版记录](CHANGELOG.md) · [样机验收记录](firmware/README.md#真机验收记录) · [dev.15 CI](https://github.com/alvin-whn/dumpling-go/actions/runs/47082171791)
+
+<details>
+<summary>外观概念图、历史界面与示例画面</summary>
+
+下图为微雪投稿所用的外观和界面概念渲染。
+
+| 外观构想 | 早期圆屏界面构想 |
+| :---: | :---: |
+| <img src="docs/media/waveshare-dumpling-go-cover.jpg" width="360" alt="随身翻译挂件外观概念图"> | <img src="docs/media/waveshare-dumpling-go-round-ui.jpg" width="360" alt="早期圆屏交互概念图"> |
+
+**历版圆屏**　[完整图集](docs/media/host-ui-preview-contact.png) · [启动](docs/media/host-ui-preview-startup.png) · [首页](docs/media/host-ui-preview-home.png) · [出品](docs/media/host-ui-preview-producer.png) · [设置](docs/media/host-ui-preview-settings.png) · [录播](docs/media/host-ui-preview-test-recording.png)
+
+**会话与配对样例**　[中英](docs/media/host-ui-preview-chat-sample-en.png) · [中日](docs/media/host-ui-preview-chat-sample-ja.png) · [中韩](docs/media/host-ui-preview-chat-sample-ko.png) · [自动方向](docs/media/host-ui-preview-chat-automatic.png) · [六位配对](docs/media/host-ui-preview-pairing.png)
+
+[素材来源与拍摄说明](docs/demo-video.md)
+
+</details>
 
 ## 系统架构
 
-| 端 | 职责与首版选型 |
+| 端 | 负责的工作 |
 | --- | --- |
-| ESP32 挂件 | 466 × 466 圆屏、触控、板载音频和电源管理。ESP-IDF、1.75C 板级支持包、LVGL 9 和 NimBLE。固件拆分为板级驱动、界面、会话状态机、采录与回放、BLE 和电源管理。 |
-| iPhone | SwiftUI、Core Bluetooth、Apple Speech、Translation 和 AVFAudio。以 iOS 18 为最低目标，逐机检查语言包与端上识别能力。 |
-| Android | Native Android 界面、Bluetooth GATT、端上 SpeechRecognizer、ML Kit 手机端文字翻译与 Android TTS。挂件结果可通过用户配置的兼容 HTTPS 翻译服务回传。 |
+| **ESP32-S3 挂件** | 466 × 466 AMOLED、触控、麦克风、扬声器与电源管理。使用 ESP-IDF、微雪板级支持包、LVGL 9 和 NimBLE。 |
+| **iPhone** | SwiftUI 界面、Core Bluetooth 连接、Apple Speech 识别、Translation 翻译以及 AVFAudio 语音合成。 |
+| **Android** | 系统 BLE、语音识别与 TTS。手机端文字翻译使用 ML Kit，挂件会话可选接入自建翻译服务。 |
 
-挂件录音经 BLE 上行，手机解码后识别并翻译，先回传双语文本，再把合成音频回传给挂件扬声器。会话按句半双工运行，播报时暂停采音。闲置时优先灭屏保连接，长时休眠和侧键唤醒留待板上测量。
+音频上行使用 16 kHz 单声道音频和 IMA ADPCM 压缩。手机完成识别、翻译后先回传文字，再准备可选的语音。会话按句交替收音与播报，断开连接时结束当前回合。
 
-[Waveshare 1.75C 规格](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C) · [板卡固件示例](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75C/ESP-IDF) · [Apple Translation](https://developer.apple.com/documentation/translation)
-
-### BLE v1
-
-手机作中心设备，挂件作外设，使用自定义 GATT。控制采用带确认的写入和 Indicate，音频上行用 Notify，下行用 Write Without Response。连接后协商版本、编解码格式和实际分片大小。音频帧带回合编号与序号，双方按接收缓冲额度发送，句末以总帧数核对收齐情况。断连取消当句，重连回到待说，音频和文本特征启用配对加密。
-
-用 16 kHz、16 位、单声道 PCM 跑通收音与播放。挂件使用独立帧 IMA ADPCM，音频净载约 8 kB/s，包含基础应用帧头约 9 kB/s，实际开销随分片而变。
-
-[Espressif GATT 数据交换](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/ble/get-started/ble-data-exchange.html) · [Apple Core Bluetooth](https://developer.apple.com/documentation/corebluetooth)
-
-## MVP 里程碑
-
-1. 在实物上验证显示、触摸、采音、播报、电量，以及 BLE 音频双向传输。
-2. 做通一个中英回合，再扩展到中日和中韩。完成双语字幕、重播、CJK 字库和断连恢复。
-3. 验收六个方向，覆盖安静和街边环境。热机目标为停说到挂件显示译文 P95 ≤ 4 秒，到扬声器首声 P95 ≤ 5 秒。记录佩戴收音、链路吞吐和各运行状态的电流。
-
-会话以手机 App 保持前台为基线。自动方向准确率、整句延迟和锁屏行为均需真机验证。
+[固件组件](firmware/README.md) · [圆屏与字库](firmware/components/jz_ui/README.md) · [BLE 协议](docs/ble-protocol.md)
 
 ## 出品与许可
 
-**ALVIN EDGE CLOUD 出品**
+**ALVIN EDGE CLOUD 出品。** 感谢 **Espressif 乐鑫**提供 ESP32-S3 平台，感谢**微雪 Waveshare**提供 1.75C 开发板和板级资料。
 
-Copyright © 2026 ALVIN EDGE CLOUD. All Rights Reserved.
-
-项目代码和技术文档采用 [Apache License 2.0](LICENSE)。品牌图稿及出品标识的权利由出品方保留。
+项目代码和技术文档采用 [Apache License 2.0](LICENSE)。品牌图稿及出品标识的权利由出品方保留。Copyright © 2026 ALVIN EDGE CLOUD. All Rights Reserved.
