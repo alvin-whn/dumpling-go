@@ -10,9 +10,19 @@ _binary_jz_mark_rgb565_start:
 .incbin "@HOST_ASSETS@/jz_mark.rgb565"
 
 .balign 4
-.global _binary_jz_producer_rgb565_start
-_binary_jz_producer_rgb565_start:
-.incbin "@HOST_ASSETS@/jz_producer.rgb565"
+.global _binary_jz_boot_mark_rgb565a8_start
+_binary_jz_boot_mark_rgb565a8_start:
+.incbin "@HOST_ASSETS@/jz_boot_mark.rgb565a8"
+
+.balign 4
+.global _binary_jz_publisher_banner_rgb565_start
+_binary_jz_publisher_banner_rgb565_start:
+.incbin "@HOST_ASSETS@/jz_publisher_banner.rgb565"
+
+.balign 4
+.global _binary_jz_dedication_scene_rgb565_start
+_binary_jz_dedication_scene_rgb565_start:
+.incbin "@HOST_ASSETS@/jz_dedication_scene.rgb565"
 
 .balign 4
 .global _binary_jz_font_body_glyphs_bin_start

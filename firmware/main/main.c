@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef JZ_HOST_TEST
 #include "test_platform.h"
@@ -60,11 +61,15 @@ enum {
     STARTUP_DISPLAY_LOCK_MS = 1000,
     PAIRING_RESPONSE_MS = 25000,
     LINK_SETUP_MS = 60000,
-    IDLE_BRIGHTNESS = 18,
-    ACTIVE_BRIGHTNESS = 65,
-    DIM_AFTER_MS = 45000,
+    BRIGHTNESS_DEFAULT = 70,
+    BRIGHTNESS_MIN = 10,
+    BRIGHTNESS_MAX = 100,
+    SCREEN_TIMEOUT_DEFAULT = 30,
     DIM_RETRY_MS = 5000,
-    BATTERY_POLL_MS = 30000,
+    BATTERY_POLL_MS = 5000,
+    CLOCK_REQUEST_TIMEOUT_MS = 5000,
+    CLOCK_REFRESH_MS = 1000,
+    CLOCK_PACKET_BYTES = 7,
     INDICATION_TIMEOUT_MS = 5000,
     DISCONNECT_RETRY_MS = 500,
     TRANSFER_IDLE_MS = 8000,
@@ -139,12 +144,19 @@ typedef struct {
     bool hello_pending;
     bool hello_automatic_source;
     bool peer_automatic_source;
+    bool hello_phone_clock;
+    bool peer_phone_clock;
     bool manual_source_selected;
     bool link_restarting;
     bool dimmed;
     bool pairing_submitted;
     int64_t dim_at;
     int64_t battery_at;
+    int64_t clock_request_until;
+    int64_t clock_received_at;
+    int64_t clock_refresh_at;
+    uint32_t clock_epoch;
+    int16_t clock_offset_minutes;
     int64_t deadline;
     int64_t transfer_limit;
     int64_t disconnect_at;
@@ -206,6 +218,8 @@ static const char *const TAG = "dumpling_go";
 static const char *const SETTINGS_NAMESPACE = "jz_settings";
 static const char *const SPEAKER_VOLUME_KEY = "speaker_volume";
 static const char *const MIC_GAIN_KEY = "mic_gain_db";
+static const char *const BRIGHTNESS_KEY = "brightness_pct";
+static const char *const SCREEN_TIMEOUT_KEY = "screen_off_s";
 
 static int64_t now_ms(void)
 {
@@ -218,21 +232,26 @@ static void show_status(app_t *app, const char *text)
     app->ui_dirty = true;
 }
 
-static uint8_t load_audio_setting(nvs_handle_t settings, const char *key,
-                                  uint8_t fallback, uint8_t max, uint8_t step)
+static bool valid_screen_timeout(uint8_t seconds)
+{
+    return seconds == 15 || seconds == 30 || seconds == 60 || seconds == 120;
+}
+
+static uint8_t load_setting(nvs_handle_t settings, const char *key,
+                            uint8_t fallback, uint8_t min, uint8_t max, uint8_t step)
 {
     uint8_t saved;
     esp_err_t err = nvs_get_u8(settings, key, &saved);
-    if (err == ESP_OK && saved <= max && saved % step == 0) {
+    if (err == ESP_OK && saved >= min && saved <= max && (saved - min) % step == 0) {
         return saved;
     }
     if (err != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "Invalid or unreadable audio setting: %s", key);
+        ESP_LOGW(TAG, "Invalid or unreadable device setting: %s", key);
     }
     return fallback;
 }
 
-static void load_audio_settings(app_t *app)
+static void load_settings(app_t *app)
 {
     esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &app->settings);
     if (err != ESP_OK) {
@@ -240,10 +259,28 @@ static void load_audio_settings(app_t *app)
         ESP_LOGW(TAG, "Could not open device settings: %s", esp_err_to_name(err));
         return;
     }
-    app->ui.volume_percent = load_audio_setting(app->settings, SPEAKER_VOLUME_KEY,
-        SPEAKER_VOLUME_DEFAULT, SPEAKER_VOLUME_MAX, 1);
-    app->ui.mic_gain_db = load_audio_setting(app->settings, MIC_GAIN_KEY,
-        MIC_GAIN_DEFAULT_DB, MIC_GAIN_MAX_DB, MIC_GAIN_STEP_DB);
+    app->ui.volume_percent = load_setting(app->settings, SPEAKER_VOLUME_KEY,
+        SPEAKER_VOLUME_DEFAULT, 0, SPEAKER_VOLUME_MAX, 1);
+    app->ui.mic_gain_db = load_setting(app->settings, MIC_GAIN_KEY,
+        MIC_GAIN_DEFAULT_DB, 0, MIC_GAIN_MAX_DB, MIC_GAIN_STEP_DB);
+    app->ui.brightness_percent = load_setting(app->settings, BRIGHTNESS_KEY,
+        BRIGHTNESS_DEFAULT, BRIGHTNESS_MIN, BRIGHTNESS_MAX, 1);
+    uint8_t timeout = load_setting(app->settings, SCREEN_TIMEOUT_KEY, SCREEN_TIMEOUT_DEFAULT, 15, 120, 1);
+    app->ui.screen_timeout_seconds = valid_screen_timeout(timeout) ? timeout : SCREEN_TIMEOUT_DEFAULT;
+}
+
+static void save_setting(app_t *app, const char *key, uint8_t value)
+{
+    if (app->settings == 0) {
+        return;
+    }
+    esp_err_t err = nvs_set_u8(app->settings, key, value);
+    if (err == ESP_OK) {
+        err = nvs_commit(app->settings);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not save %s: %s", key, esp_err_to_name(err));
+    }
 }
 
 static void update_audio_setting(app_t *app, bool speaker, uint8_t value)
@@ -262,15 +299,7 @@ static void update_audio_setting(app_t *app, bool speaker, uint8_t value)
     *current = value;
     app->ui_dirty = true;
     ESP_LOGI(TAG, "Audio setting %s set to %u", key, (unsigned)value);
-    if (app->settings != 0) {
-        err = nvs_set_u8(app->settings, key, value);
-        if (err == ESP_OK) {
-            err = nvs_commit(app->settings);
-        }
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "Could not save %s: %s", key, esp_err_to_name(err));
-        }
-    }
+    save_setting(app, key, value);
 }
 
 static bool pairing_visible(const app_t *app)
@@ -297,6 +326,15 @@ static void log_health(const app_t *app, const char *event)
 
 static void render(app_t *app)
 {
+    unsigned record_seconds = 0;
+    if (app->mode == APP_RECORD && app->turn == 0 && app->frames < DIAGNOSTIC_FRAMES) {
+        const unsigned frames_per_second = JZ_BOARD_AUDIO_SAMPLE_RATE / JZ_AUDIO_FRAME_SAMPLES;
+        record_seconds = (DIAGNOSTIC_FRAMES - app->frames + frames_per_second - 1) / frames_per_second;
+    }
+    if (record_seconds != app->ui.record_seconds_left) {
+        app->ui.record_seconds_left = (uint8_t)record_seconds;
+        app->ui_dirty = true;
+    }
     if (!app->ui_dirty || !jz_board_display_lock(25)) {
         return;
     }
@@ -335,10 +373,35 @@ static void render(app_t *app)
 
 static void display_active(app_t *app)
 {
-    app->dim_at = now_ms() + DIM_AFTER_MS;
-    if (app->dimmed && jz_board_display_set_brightness(ACTIVE_BRIGHTNESS) == ESP_OK) {
+    const uint8_t timeout = app->ui.screen_timeout_seconds ? app->ui.screen_timeout_seconds : SCREEN_TIMEOUT_DEFAULT;
+    const uint8_t brightness = app->ui.brightness_percent ? app->ui.brightness_percent : BRIGHTNESS_DEFAULT;
+    app->dim_at = now_ms() + timeout * 1000;
+    if (app->dimmed && jz_board_display_set_brightness(brightness) == ESP_OK) {
         app->dimmed = false;
+        app->ui.screen_off = false;
+        app->ui_dirty = true;
     }
+}
+
+static void update_display_setting(app_t *app, bool brightness, uint8_t value)
+{
+    uint8_t *current = brightness ? &app->ui.brightness_percent : &app->ui.screen_timeout_seconds;
+    if (*current == value) {
+        return;
+    }
+    if (brightness) {
+        if (value < BRIGHTNESS_MIN || value > BRIGHTNESS_MAX ||
+            jz_board_display_set_brightness(value) != ESP_OK) {
+            app->ui_dirty = true;
+            return;
+        }
+    } else if (!valid_screen_timeout(value)) {
+        return;
+    }
+    *current = value;
+    display_active(app);
+    app->ui_dirty = true;
+    save_setting(app, brightness ? BRIGHTNESS_KEY : SCREEN_TIMEOUT_KEY, value);
 }
 
 static void battery_update(app_t *app)
@@ -347,8 +410,10 @@ static void battery_update(app_t *app)
     if (jz_board_battery_read(&battery) != ESP_OK) {
         battery.percent = -1;
     }
-    if (app->ui.battery_percent != battery.percent) {
+    const bool charging = battery.present && battery.charging;
+    if (app->ui.battery_percent != battery.percent || app->ui.charging != charging) {
         app->ui.battery_percent = (int8_t)battery.percent;
+        app->ui.charging = charging;
         app->ui_dirty = true;
     }
     app->battery_at = now_ms();
@@ -362,6 +427,7 @@ static void clear_controls(app_t *app)
     app->control_deadline = 0;
     app->hello_pending = false;
     app->hello_automatic_source = false;
+    app->hello_phone_clock = false;
 }
 
 static bool link_usable(const jz_ble_link_t *link)
@@ -409,6 +475,82 @@ static bool put_control(app_t *app, const uint8_t *value, size_t length)
         app->control_deadline = now_ms() + INDICATION_TIMEOUT_MS;
     }
     return true;
+}
+
+static void set_clock_status(app_t *app, const char *status)
+{
+    app->ui.clock_status = status;
+    app->ui_dirty = true;
+}
+
+static void clock_update(app_t *app, int64_t at)
+{
+    if (!app->ui.clock_valid || at < app->clock_refresh_at) {
+        return;
+    }
+    app->clock_refresh_at = at + CLOCK_REFRESH_MS;
+    int64_t elapsed_seconds = (at - app->clock_received_at) / 1000;
+    time_t local_time = (time_t)((int64_t)app->clock_epoch + elapsed_seconds +
+                                app->clock_offset_minutes * 60);
+    const struct tm *date = gmtime(&local_time);
+    if (date == NULL) {
+        app->ui.clock_valid = false;
+        set_clock_status(app, "时间无效，请重新校时");
+        return;
+    }
+    if (app->ui.clock_hour != date->tm_hour || app->ui.clock_minute != date->tm_min ||
+        app->ui.clock_day != date->tm_mday || app->ui.clock_month != date->tm_mon + 1 ||
+        app->ui.clock_weekday != date->tm_wday) {
+        app->ui.clock_hour = (uint8_t)date->tm_hour;
+        app->ui.clock_minute = (uint8_t)date->tm_min;
+        app->ui.clock_month = (uint8_t)(date->tm_mon + 1);
+        app->ui.clock_day = (uint8_t)date->tm_mday;
+        app->ui.clock_weekday = (uint8_t)date->tm_wday;
+        app->ui_dirty = true;
+    }
+}
+
+static void request_phone_clock(app_t *app)
+{
+    if (!app->peer_ready) {
+        set_clock_status(app, "请先连接手机");
+    } else if (!app->peer_phone_clock) {
+        set_clock_status(app, "手机 App 暂不支持校时");
+    } else if (app->clock_request_until == 0) {
+        const uint8_t request = JZ_NOTIFY_CLOCK_REQUEST;
+        if (put_control(app, &request, sizeof(request))) {
+            app->clock_request_until = now_ms() + CLOCK_REQUEST_TIMEOUT_MS;
+            set_clock_status(app, "等待手机校时");
+        } else {
+            set_clock_status(app, "蓝牙暂忙，请重试");
+        }
+    }
+}
+
+static void receive_phone_clock(app_t *app, const uint8_t *value, size_t size)
+{
+    int64_t at = now_ms();
+    if (!app->peer_ready || !app->peer_phone_clock || !link_usable(&app->link) ||
+        app->clock_request_until == 0 || at >= app->clock_request_until ||
+        size != CLOCK_PACKET_BYTES) {
+        return;
+    }
+    uint32_t epoch = jz_wire_u32(value + 1);
+    uint16_t wire_offset = jz_wire_u16(value + 5);
+    int32_t offset = wire_offset <= INT16_MAX ? (int32_t)wire_offset : (int32_t)wire_offset - 65536;
+    /* Accept contemporary clocks from 2020 to 2100 and valid UTC offsets. */
+    if (epoch < UINT32_C(1577836800) || epoch >= UINT32_C(4102444800) ||
+        offset < -720 || offset > 840) {
+        return;
+    }
+    app->clock_request_until = 0;
+    app->clock_epoch = epoch;
+    app->clock_offset_minutes = (int16_t)offset;
+    app->clock_received_at = at;
+    app->clock_refresh_at = at;
+    app->ui.clock_valid = true;
+    set_clock_status(app, "已从手机校时");
+    clock_update(app, at);
 }
 
 static bool put_turn_value(app_t *app, uint8_t opcode, uint16_t number)
@@ -479,6 +621,11 @@ static void session_lost(app_t *app, const char *status)
 {
     app->peer_ready = false;
     app->peer_automatic_source = false;
+    app->peer_phone_clock = false;
+    if (app->clock_request_until != 0) {
+        app->clock_request_until = 0;
+        set_clock_status(app, "连接已断开，请重新校时");
+    }
     app->manual_source_selected = false;
     clear_controls(app);
     if (app->turn != 0) {
@@ -1206,7 +1353,8 @@ static void receive_hello(app_t *app, const uint8_t *value, size_t size)
     jz_wire_put_u16(ack + 7, JZ_AUDIO_FRAME_SAMPLES);
     const uint8_t reject[] = { JZ_NOTIFY_HELLO_REJECT, JZ_WIRE_VERSION };
     const uint8_t options = size == 3 ? value[2] : 0;
-    const bool compatible = value[1] == JZ_WIRE_VERSION && (options & ~JZ_HELLO_AUTOMATIC_SOURCE) == 0;
+    const bool compatible = value[1] == JZ_WIRE_VERSION &&
+        (options & ~(JZ_HELLO_AUTOMATIC_SOURCE | JZ_HELLO_PHONE_CLOCK)) == 0;
     if (!put_control(app, compatible ? ack : reject, compatible ? sizeof(ack) : sizeof(reject))) {
         reconnect_after_control_failure(app, ESP_ERR_NO_MEM);
         return;
@@ -1214,6 +1362,7 @@ static void receive_hello(app_t *app, const uint8_t *value, size_t size)
     app->peer_ready = false;
     app->hello_pending = true;
     app->hello_automatic_source = compatible && (options & JZ_HELLO_AUTOMATIC_SOURCE) != 0;
+    app->hello_phone_clock = compatible && (options & JZ_HELLO_PHONE_CLOCK) != 0;
     if (app->mode == APP_IDLE && app->ui.page != JZ_UI_PAGE_SETTINGS) {
         show_status(app, "正在连接手机");
     }
@@ -1238,7 +1387,9 @@ static void complete_control(app_t *app, const control_completion_t *completion)
     app->hello_pending = false;
     app->peer_ready = opcode == JZ_NOTIFY_HELLO;
     app->peer_automatic_source = app->peer_ready && app->hello_automatic_source;
+    app->peer_phone_clock = app->peer_ready && app->hello_phone_clock;
     app->hello_automatic_source = false;
+    app->hello_phone_clock = false;
     if (!app->peer_automatic_source) {
         app->manual_source_selected = false;
     }
@@ -1259,6 +1410,10 @@ static void receive_control(app_t *app, const uint8_t *value, size_t size)
     }
     if (value[0] == JZ_CMD_HELLO) {
         receive_hello(app, value, size);
+        return;
+    }
+    if (value[0] == JZ_CMD_CLOCK_SET) {
+        receive_phone_clock(app, value, size);
         return;
     }
     if (!app->peer_ready || app->turn == 0 || size < 3 || jz_wire_u16(value + 1) != app->turn) {
@@ -1333,6 +1488,25 @@ static void on_touch(app_t *app, jz_ui_event_t touch, uint8_t value)
         app->ui.page = JZ_UI_PAGE_CHAT;
         show_status(app, connection_status(app, chat_ready_status(app)));
         break;
+    case JZ_UI_EVT_HOME_SWAP:
+        if (app->ui.page == JZ_UI_PAGE_HOME && app->mode == APP_IDLE) {
+            app->ui.foreign_first = !app->ui.foreign_first;
+            app->ui_dirty = true;
+        }
+        break;
+    case JZ_UI_EVT_TRANSLATE:
+        if (app->ui.page != JZ_UI_PAGE_HOME || app->mode != APP_IDLE) {
+            break;
+        }
+        if (!app->peer_ready) {
+            show_status(app, connection_status(app, "请先连接手机"));
+            break;
+        }
+        app->ui.page = JZ_UI_PAGE_CHAT;
+        show_status(app, chat_ready_status(app));
+        start_capture(app, false, automatic_source(app) ? JZ_SOURCE_AUTOMATIC :
+                      app->ui.foreign_first ? JZ_SOURCE_TARGET : JZ_SOURCE_MANDARIN);
+        break;
     case JZ_UI_EVT_SPEAK_LOCAL:
     case JZ_UI_EVT_SPEAK_OTHER:
         if (app->ui.page == JZ_UI_PAGE_CHAT && !automatic_source(app)) {
@@ -1365,6 +1539,38 @@ static void on_touch(app_t *app, jz_ui_event_t touch, uint8_t value)
     case JZ_UI_EVT_MIC_GAIN_CHANGED:
         if (app->ui.page == JZ_UI_PAGE_SETTINGS && app->mode == APP_IDLE) {
             update_audio_setting(app, touch == JZ_UI_EVT_VOLUME_CHANGED, value);
+        }
+        break;
+    case JZ_UI_EVT_BRIGHTNESS_CHANGED:
+    case JZ_UI_EVT_TIMEOUT_CHANGED:
+        if (app->ui.page == JZ_UI_PAGE_SETTINGS && app->mode == APP_IDLE) {
+            update_display_setting(app, touch == JZ_UI_EVT_BRIGHTNESS_CHANGED, value);
+        }
+        break;
+    case JZ_UI_EVT_LINK_RETRY:
+        if (app->mode != APP_IDLE || (app->ui.page != JZ_UI_PAGE_HOME &&
+                                      app->ui.page != JZ_UI_PAGE_SETTINGS)) {
+            break;
+        }
+        if (!app->ble_enabled || app->peer_ready || app->hello_pending || app->link.pairing_pending) {
+            show_status(app, connection_status(app, "手机已连接"));
+        } else if (app->link.connected && !app->link_restarting) {
+            request_link_recovery(app, "打开手机上的饺子游 App");
+            show_status(app, "打开手机上的饺子游 App");
+        } else {
+            /* Idle peripherals already advertise continuously for phone discovery. */
+            show_status(app, "打开手机上的饺子游 App");
+        }
+        break;
+    case JZ_UI_EVT_SYNC_CLOCK:
+        if (app->ui.page == JZ_UI_PAGE_SETTINGS && app->mode == APP_IDLE) {
+            request_phone_clock(app);
+        }
+        break;
+    case JZ_UI_EVT_CANCEL_TEST:
+        if (app->ui.page == JZ_UI_PAGE_SETTINGS && app->turn == 0 &&
+            (app->mode == APP_RECORD || app->mode == APP_PLAY || app->mode == APP_TONE)) {
+            cancel(app, 0, "已取消测试");
         }
         break;
     case JZ_UI_EVT_STOP:
@@ -1549,9 +1755,11 @@ static void app_step(app_t *app)
     }
 
     if (app->mode == APP_IDLE) {
-        if (!app->dimmed && at >= app->dim_at) {
-            if (jz_board_display_set_brightness(IDLE_BRIGHTNESS) == ESP_OK) {
+        if (!app->dimmed && at >= app->dim_at && !pairing_visible(app)) {
+            if (jz_board_display_set_brightness(0) == ESP_OK) {
                 app->dimmed = true;
+                app->ui.screen_off = true;
+                app->ui_dirty = true;
             } else {
                 app->dim_at = at + DIM_RETRY_MS;
             }
@@ -1560,6 +1768,11 @@ static void app_step(app_t *app)
             battery_update(app);
         }
     }
+    if (app->clock_request_until && at >= app->clock_request_until) {
+        app->clock_request_until = 0;
+        set_clock_status(app, "校时超时，请重试");
+    }
+    clock_update(app, at);
     render(app);
 }
 
@@ -1605,6 +1818,8 @@ static bool initialize_app(app_t *app)
     app->ui.battery_percent = -1;
     app->ui.volume_percent = SPEAKER_VOLUME_DEFAULT;
     app->ui.mic_gain_db = MIC_GAIN_DEFAULT_DB;
+    app->ui.brightness_percent = BRIGHTNESS_DEFAULT;
+    app->ui.screen_timeout_seconds = SCREEN_TIMEOUT_DEFAULT;
     show_status(app, "等待手机连接");
     // Pairing callbacks require a live main task and a working display.
     if (!start_ui(app)) {
@@ -1616,7 +1831,7 @@ static bool initialize_app(app_t *app)
     }
     err = nvs_flash_init();
     if (err == ESP_OK) {
-        load_audio_settings(app);
+        load_settings(app);
         err = jz_ble_init(ble_callback, app);
     }
     app->ble_enabled = err == ESP_OK;
@@ -1625,7 +1840,7 @@ static bool initialize_app(app_t *app)
         show_status(app, "蓝牙启动失败");
     }
 
-    jz_board_display_set_brightness(ACTIVE_BRIGHTNESS);
+    jz_board_display_set_brightness(app->ui.brightness_percent);
     jz_board_playback_set_volume(app->ui.volume_percent);
     jz_board_capture_set_gain(app->ui.mic_gain_db);
     display_active(app);

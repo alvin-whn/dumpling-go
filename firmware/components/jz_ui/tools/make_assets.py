@@ -19,7 +19,7 @@ MARK_SIZE = 168
 PRODUCER_SIZE = 88
 ASCII = set(range(0x20, 0x7F))
 UI_SYMBOLS = "©·—…□"
-HEADING_SYMBOLS = "饺子游中英日韩对话设备自检蓝牙配对"
+HEADING_SYMBOLS = "饺子游中英日韩对话设备自检蓝牙配对给孙砺远置时间熄屏延"
 PUNCTUATION = "·—‘’“”…、。・ー！？（）「」『』【】《》□，：；％￥＄＋−×"
 
 
@@ -41,6 +41,9 @@ def make_mark():
     with Image.open(ASSETS / "jz_producer-icon.png") as source:
         producer = ImageOps.fit(source.convert("RGB"), (PRODUCER_SIZE, PRODUCER_SIZE), Image.Resampling.LANCZOS)
     save_rgb565(producer, ASSETS / "jz_producer.rgb565")
+    for stem, size in (("jz_publisher_banner", (219, 38)), ("jz_dedication_scene", (326, 138))):
+        with Image.open(ASSETS / f"{stem}.png") as source:
+            save_rgb565(source.convert("RGB").resize(size, Image.Resampling.LANCZOS), ASSETS / f"{stem}.rgb565")
 
 
 def interface_codepoints():
@@ -67,7 +70,7 @@ def convert_font(converter, source, name, size, bpp, codepoints):
     filename = ASSETS / f"{name}.c"
     symbols = "".join(map(chr, sorted(codepoints)))
     run(
-        ["node", str(converter), "--font", str(source), "--symbols", symbols,
+        ["node", str(converter), "--font", str(source), f"--symbols={symbols}",
          "--size", str(size), "--bpp", str(bpp), "--format", "lvgl", "--no-compress",
          "--no-kerning", "--lv-include", "lvgl.h", "-o", str(filename)],
         check=True,
@@ -108,7 +111,7 @@ def main():
         raise ValueError("The input font lacks one or more UI characters")
     convert_font(args.converter, args.font, "jz_font_ui", 19, 4, ui)
     convert_font(args.converter, args.font, "jz_font_heading", 30, 4, heading)
-    convert_font(args.converter, args.font, "jz_font_pairing", 54, 4, set(map(ord, "-0123456789")))
+    convert_font(args.converter, args.font, "jz_font_pairing", 54, 4, set(map(ord, "-:0123456789")))
     convert_font(args.converter, args.font, "jz_font_body", 23, 2, body & supported)
 
 

@@ -34,10 +34,14 @@ enum BLEProtocolChecks {
         check(!info.supportsAutomaticSource && info.requiresEncryption, "Legacy capability bits")
         let automatic = try BLEWire.deviceInfo(bytes("4a 5a 01 00 f4 00 03 00"))
         check(automatic.supportsAutomaticSource && automatic.requiresEncryption, "Automatic capability bits")
+        let clock = try BLEWire.deviceInfo(bytes("4a 5a 01 00 f4 00 03 02"))
+        check(clock.supportsClockSync && !automatic.supportsClockSync, "Clock capability is separate from automatic direction")
         rejects(.incompatible) { _ = try BLEWire.deviceInfo(bytes("4a 5a 01 00 f4 00 00 00")) }
         check(BLEWire.hello == bytes("01 01"), "HELLO")
         check(BLEWire.helloRequest(automaticSource: info.supportsAutomaticSource) == bytes("01 01"), "Legacy HELLO")
         check(BLEWire.helloRequest(automaticSource: automatic.supportsAutomaticSource) == bytes("01 01 01"), "Automatic HELLO")
+        check(BLEWire.helloRequest(automaticSource: true, clockSync: true) == bytes("01 01 03"), "Clock and automatic HELLO")
+        check(BLEWire.helloRequest(automaticSource: false, clockSync: true) == bytes("01 01 02"), "Clock-only HELLO")
         check(try BLEWire.notice(bytes("81 01 01 14 00 80 3e 40 01")) == .hello(maximumValueLength: 20), "HELLO ACK")
         check(try BLEWire.notice(bytes("81 01 01 f4 00 80 3e 40 01")) == .hello(maximumValueLength: 244), "HELLO at MTU 247")
         check(try BLEWire.notice(bytes("87 01")) == .helloRejected(version: 1), "HELLO REJECT")
@@ -49,12 +53,17 @@ enum BLEProtocolChecks {
         check(try BLEWire.notice(bytes("84 05 01 05")) == .cancelled(id: 261, reason: 5), "CANCELLED")
         check(try BLEWire.notice(bytes("85 05 01 b0 04")) == .playbackCredit(id: 261, limit: 1200), "PLAY CREDIT")
         check(try BLEWire.notice(bytes("86 05 01")) == .done(id: 261), "DONE")
+        check(try BLEWire.notice(bytes("88")) == .clockRequest, "Clock request")
+        check(BLEWire.clockSync(unixSeconds: 1_577_836_800, offsetMinutes: -330) == bytes("15 00 e1 0b 5e b6 fe"), "Clock UTC and negative offset")
+        check(BLEWire.clockSync(unixSeconds: 1_577_836_800, offsetMinutes: 480) == bytes("15 00 e1 0b 5e e0 01"), "Clock positive offset")
+        check(BLEWire.clockSync(unixSeconds: 4_102_444_800, offsetMinutes: 0) == nil, "Clock invalid date")
+        check(BLEWire.clockSync(unixSeconds: 1_577_836_800, offsetMinutes: 841) == nil, "Clock invalid offset")
         check(BLEWire.uploadCredit(261) == bytes("02 05 01 58 02"), "UPLOAD CREDIT")
         check(try BLEWire.playbackBegin(261, frames: 1200) == bytes("12 05 01 b0 04"), "PLAY BEGIN")
         rejects(.invalidAudio) { _ = try BLEWire.playbackBegin(261, frames: -1) }
         check(BLEWire.cancel(261) == bytes("13 05 01"), "CANCEL")
         check(BLEWire.textOnly(261) == bytes("14 05 01"), "TEXT ONLY")
-        for malformed in ["", "82 00 00 00 00", "82 01 00 03 00", "82 01 00 02 03", "83 01 00 59 02", "85 01 00 00 00"] {
+        for malformed in ["", "82 00 00 00 00", "82 01 00 03 00", "82 01 00 02 03", "83 01 00 59 02", "85 01 00 00 00", "88 00"] {
             rejects(.invalidControl) { _ = try BLEWire.notice(bytes(malformed)) }
         }
         rejects(.incompatible) { _ = try BLEWire.notice(bytes("81 01 02 f4 00 80 3e 40 01")) }

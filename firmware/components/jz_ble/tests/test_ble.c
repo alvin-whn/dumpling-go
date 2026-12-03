@@ -452,7 +452,7 @@ static void read_info_before_pairing(void)
 {
     struct os_mbuf value = {0};
     struct ble_gatt_access_ctxt context = {.op = BLE_GATT_ACCESS_OP_READ_CHR, .om = &value};
-    static const uint8_t expected[] = {0x4a, 0x5a, 1, 0, 244, 0, 3, 0};
+    static const uint8_t expected[] = {0x4a, 0x5a, 1, 0, 244, 0, 3, 0x02};
     assert(mock.chars[INFO].access_cb(mock.peer.conn_handle, attr(INFO), &context, NULL) == 0);
     assert(value.length == sizeof(expected) && memcmp(value.data, expected, sizeof(expected)) == 0);
 }

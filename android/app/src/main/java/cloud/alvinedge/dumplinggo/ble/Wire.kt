@@ -32,6 +32,7 @@ internal object Wire {
     const val PLAY_BEGIN = 0x12
     const val CANCEL = 0x13
     const val TEXT_ONLY = 0x14
+    const val CLOCK_SYNC = 0x15
     const val HELLO_ACK = 0x81
     const val BEGIN = 0x82
     const val CAPTURE_END = 0x83
@@ -39,6 +40,7 @@ internal object Wire {
     const val PLAY_CREDIT = 0x85
     const val DONE = 0x86
     const val HELLO_REJECT = 0x87
+    const val CLOCK_REQUEST = 0x88
 
     const val SAMPLE_RATE = 16000
     const val FRAME_SAMPLES = 320
@@ -49,6 +51,7 @@ internal object Wire {
     const val MAX_VALUE = 244
     private const val CAPABILITY_ADPCM = 0x0001
     private const val CAPABILITY_AUTOMATIC_DIRECTION = 0x0002
+    private const val CAPABILITY_CLOCK_SYNC = 0x0200
 
     private fun uuid(suffix: String) = UUID.fromString("f1c5e400-10a7-41f1-8d4d-2d1dec5a17$suffix")
 
@@ -61,10 +64,13 @@ internal object Wire {
         value[offset + 1] = (number shr 8).toByte()
     }
 
-    fun hello(automatic: Boolean = false) =
-        if (automatic) byteArrayOf(HELLO.toByte(), 1, 1) else byteArrayOf(HELLO.toByte(), 1)
+    fun hello(automatic: Boolean = false, clockSync: Boolean = false): ByteArray {
+        val options = (if (automatic) 1 else 0) or (if (clockSync) 2 else 0)
+        return if (options == 0) byteArrayOf(HELLO.toByte(), 1)
+        else byteArrayOf(HELLO.toByte(), 1, options.toByte())
+    }
 
-    data class DeviceInfo(val capacity: Int, val automaticDirection: Boolean)
+    data class DeviceInfo(val capacity: Int, val automaticDirection: Boolean, val clockSync: Boolean = false)
 
     fun deviceInfo(value: ByteArray): DeviceInfo? {
         if (value.size != 8 || u8(value, 0) != 'J'.code || u8(value, 1) != 'Z'.code ||
@@ -72,7 +78,8 @@ internal object Wire {
         val flags = u16(value, 6)
         val capacity = u16(value, 4)
         if (flags and CAPABILITY_ADPCM == 0 || capacity !in 20..MAX_VALUE) return null
-        return DeviceInfo(capacity, flags and CAPABILITY_AUTOMATIC_DIRECTION != 0)
+        return DeviceInfo(capacity, flags and CAPABILITY_AUTOMATIC_DIRECTION != 0,
+            flags and CAPABILITY_CLOCK_SYNC != 0)
     }
 
     fun helloCap(value: ByteArray): Int? {
@@ -103,6 +110,16 @@ internal object Wire {
             put16(it, 1, turn)
             if (number != null) put16(it, 3, number)
         }
+
+    fun clockSync(unixSeconds: Long, offsetMinutes: Int): ByteArray? {
+        if (unixSeconds !in 1_577_836_800L until 4_102_444_800L || offsetMinutes !in -720..840) return null
+        return ByteArray(7).also {
+            it[0] = CLOCK_SYNC.toByte()
+            put16(it, 1, unixSeconds.toInt())
+            put16(it, 3, (unixSeconds shr 16).toInt())
+            put16(it, 5, offsetMinutes)
+        }
+    }
 
     fun text(value: String): ByteArray {
         val clean = StringBuilder()

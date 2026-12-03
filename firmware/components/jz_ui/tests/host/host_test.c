@@ -10,6 +10,7 @@
 
 enum {
     EDGE = 466, ACCEPT_X = 304, REJECT_X = 162, BUTTON_Y = 360, NO_EVENT = -1,
+    HOME_TRANSLATE_X = 345, HOME_TRANSLATE_Y = 230, BOOT_TITLE_FRAMES = 48, BOOT_COMPLETE_FRAMES = 160,
     ENDURANCE_HOURS = 168, ROUNDS_PER_HOUR = 24, UPDATES_PER_ROUND = 5, TOUCH_ROUND_INTERVAL = 12,
     DISPLAY_RESTARTS = 128, HOUR_MS = 3600000, TRANSCRIPT_BYTES = 512,
 };
@@ -60,7 +61,8 @@ static void read_pointer(lv_indev_t *input, lv_indev_data_t *data)
 static void on_event(jz_ui_event_t event, uint8_t value, void *context)
 {
     assert(context && context == active_context);
-    assert(event == JZ_UI_EVT_VOLUME_CHANGED || event == JZ_UI_EVT_MIC_GAIN_CHANGED || value == 0);
+    assert(event == JZ_UI_EVT_VOLUME_CHANGED || event == JZ_UI_EVT_MIC_GAIN_CHANGED ||
+           event == JZ_UI_EVT_BRIGHTNESS_CHANGED || event == JZ_UI_EVT_TIMEOUT_CHANGED || value == 0);
     if (event == JZ_UI_EVT_ACTIVITY) {
         ++activity_count;
         return;
@@ -135,7 +137,9 @@ static void save_pairing_preview(const char *path)
 
 static void pairing_cases(jz_ui_state_t *state, lv_indev_t *input, const char *preview)
 {
-    assert(visible("ALVIN EDGE CLOUD"));
+    lv_obj_t *boot_title = find_label(lv_screen_active(), "饺子游", false);
+    assert(boot_title && lv_obj_get_style_text_opa(boot_title, LV_PART_MAIN) > LV_OPA_TRANSP);
+    assert(visible("Dumpling Go") && !visible("ALVIN EDGE CLOUD"));
     pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_PRESSED);
     state->pairing_pending = true;
     state->pairing_token = 1;
@@ -144,7 +148,8 @@ static void pairing_cases(jz_ui_state_t *state, lv_indev_t *input, const char *p
     last_event = NO_EVENT;
     pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_RELEASED);
     assert(last_event == NO_EVENT);
-    assert(visible("000007") && visible("号码相同才确认") && !visible("开始对话"));
+    assert(visible("000007") && visible("号码相同才确认") && !visible("实时翻译"));
+    assert(!visible("Dumpling Go"));
     if (preview) {
         save_pairing_preview(preview);
     }
@@ -192,8 +197,8 @@ static void pairing_cases(jz_ui_state_t *state, lv_indev_t *input, const char *p
     jz_ui_set_state(state);
     last_event = NO_EVENT;
     pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_RELEASED);
-    assert(last_event == NO_EVENT && !visible("100000") && visible("开始对话"));
-    tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_START);
+    assert(last_event == NO_EVENT && !visible("100000") && visible("实时翻译"));
+    tap(HOME_TRANSLATE_X, HOME_TRANSLATE_Y, JZ_UI_EVT_TRANSLATE);
 
     pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_PRESSED);
     state->pairing_pending = true;
@@ -267,44 +272,76 @@ static void repeat_cases(jz_ui_state_t *state)
 static void settings_cases(lv_indev_t *input)
 {
     enum {
-        CENTER_X = 233, CENTER_Y = 233, TOP_Y = 47, LEFT_X = 47, RIGHT_X = 419,
-        MIN_X = 176, MAX_X = 290, END_Y = 410, BACK_Y = 416, TUNER_BACK_Y = 368,
-        VOLUME_Y = 150, GAIN_Y = 216, MIC_Y = 282, TONE_Y = 346,
+        CENTER_X = 233, CENTER_Y = 233, TOP_Y = 29, LEFT_X = 29, RIGHT_X = 437,
+        MIN_X = 137, MAX_X = 329, END_Y = 413, BACK_Y = 425,
+        PICKER_X = 150, PICKER_Y = 288, VOLUME_X = 173, GAIN_X = 293, TOP_ROW_Y = 145,
+        RECORD_X = 106, TEST_ROW_Y = 242, DIAGNOSTIC_ACTION_Y = 208,
     };
     jz_ui_state_t state = {
         .page = JZ_UI_PAGE_HOME,
         .battery_percent = -1,
         .volume_percent = 90,
         .mic_gain_db = 24,
+        .brightness_percent = 70,
+        .screen_timeout_seconds = 30,
     };
     jz_ui_set_state(&state);
     tick(4);
-    assert(visible("语音翻译") && !visible("饺子游") && visible("开始对话") && visible("设置"));
-    assert(visible("中英") && visible("中日") && visible("中韩") && visible("EN") && visible("JA") && visible("KO"));
-    tap(100, 183, JZ_UI_EVT_SELECT_EN);
-    tap(CENTER_X, 210, JZ_UI_EVT_SELECT_JA);
-    tap(365, 238, JZ_UI_EVT_SELECT_KO);
-    tap(CENTER_X, 357, JZ_UI_EVT_START);
-    tap(CENTER_X, BACK_Y, JZ_UI_EVT_OPEN_SETTINGS);
+    assert(visible("中文") && visible("英语") && visible("互换") && visible("实时翻译") && visible("设置"));
+    tap(115, 84, JZ_UI_EVT_LINK_RETRY);
+    tap(PICKER_X, PICKER_Y, NO_EVENT);
+    assert(visible("选择外语") && visible("英语") && visible("日语") && visible("韩语"));
+    tap(180, 160, JZ_UI_EVT_SELECT_EN);
+    tap(PICKER_X, PICKER_Y, NO_EVENT);
+    tap(180, 230, JZ_UI_EVT_SELECT_JA);
+    state.language = JZ_UI_LANG_JA;
+    jz_ui_set_state(&state);
+    assert(visible("日语") && !visible("选择外语"));
+    tap(PICKER_X, PICKER_Y, NO_EVENT);
+    tap(180, 296, JZ_UI_EVT_SELECT_KO);
+    state.language = JZ_UI_LANG_KO;
+    jz_ui_set_state(&state);
+    tap(120, 232, JZ_UI_EVT_HOME_SWAP);
+    state.foreign_first = true;
+    jz_ui_set_state(&state);
+    tick(4);
+    lv_obj_t *chinese = find_label(lv_screen_active(), "中文", false);
+    lv_obj_t *foreign = find_label(lv_screen_active(), "韩语", false);
+    assert(chinese && foreign);
+    lv_area_t chinese_rect, foreign_rect;
+    lv_obj_get_coords(chinese, &chinese_rect);
+    lv_obj_get_coords(foreign, &foreign_rect);
+    assert(foreign_rect.y2 < chinese_rect.y1);
+    tap(HOME_TRANSLATE_X, HOME_TRANSLATE_Y, JZ_UI_EVT_TRANSLATE);
+    tap(308, 392, JZ_UI_EVT_OPEN_SETTINGS);
 
     state.page = JZ_UI_PAGE_SETTINGS;
     jz_ui_set_state(&state);
     tick(4);
-    assert(visible("90%  >") && visible("24 dB  >") && visible("麦克风录播") && visible("播放测试音"));
-    lv_obj_t *gain_entry = find_label(lv_screen_active(), "麦克风增益", false);
-    assert(gain_entry);
-    const lv_font_t *font = lv_obj_get_style_text_font(gain_entry, LV_PART_MAIN);
-    lv_font_glyph_dsc_t glyph;
-    assert(lv_font_get_glyph_dsc(font, &glyph, 0x589e, 0) && !glyph.is_placeholder);
-    assert(lv_font_get_glyph_dsc(font, &glyph, 0x76ca, 0) && !glyph.is_placeholder);
-    tap(CENTER_X, MIC_Y, JZ_UI_EVT_TEST_MIC);
-    tap(CENTER_X, TONE_Y, JZ_UI_EVT_TEST_TONE);
-    tap(CENTER_X, BACK_Y, JZ_UI_EVT_BACK);
+    assert(visible("设置") && visible("音量") && visible("麦克风") && visible("录播测试") && visible("音量测试"));
+    assert(visible("亮度") && visible("时间") && visible("关于"));
+    tap(RECORD_X, TEST_ROW_Y, NO_EVENT);
+    assert(visible("开始录音") && !visible("音量测试"));
+    tap(CENTER_X, DIAGNOSTIC_ACTION_Y, JZ_UI_EVT_TEST_MIC);
+    state.phase = JZ_UI_PHASE_RECORDING;
+    state.record_seconds_left = 3;
+    jz_ui_set_state(&state);
+    assert(visible("结束录音") && !visible("开始录音"));
+    tap(CENTER_X, DIAGNOSTIC_ACTION_Y, JZ_UI_EVT_STOP);
+    state.phase = JZ_UI_PHASE_IDLE;
+    jz_ui_set_state(&state);
+    tap(CENTER_X, BACK_Y, JZ_UI_EVT_CANCEL_TEST);
+    assert(visible("音量测试"));
+    tap(CENTER_X, TEST_ROW_Y, NO_EVENT);
+    assert(visible("播放测试音") && !visible("录播测试"));
+    tap(CENTER_X, DIAGNOSTIC_ACTION_Y, JZ_UI_EVT_TEST_TONE);
+    tap(CENTER_X, BACK_Y, JZ_UI_EVT_CANCEL_TEST);
+
     unsigned before_activity = activity_count;
-    tap(CENTER_X, VOLUME_Y, NO_EVENT);
+    tap(VOLUME_X, TOP_ROW_Y, NO_EVENT);
     assert(activity_count == before_activity + 1);
-    assert(visible("扬声器音量") && visible("90") && visible("%") && !visible("麦克风录播"));
-    assert(!visible("未连接  ·  电量未知"));
+    assert(visible("扬声器音量") && visible("90") && visible("%") && !visible("录播测试"));
+    assert(!visible("未连接"));
     lv_obj_t *readout = find_label(lv_screen_active(), "90", false);
     assert(readout);
 
@@ -344,7 +381,7 @@ static void settings_cases(lv_indev_t *input)
 
     before_activity = activity_count;
     tap(CENTER_X, CENTER_Y, NO_EVENT);
-    tap(CENTER_X, 427, NO_EVENT);
+    tap(CENTER_X, 452, NO_EVENT);
     assert(activity_count == before_activity);
     before = event_count;
     pointer_at(MAX_X, END_Y, LV_INDEV_STATE_PRESSED);
@@ -367,7 +404,7 @@ static void settings_cases(lv_indev_t *input)
     assert(event_count == before && strcmp(lv_label_get_text(readout), "100") == 0);
 
     before_activity = activity_count;
-    pointer_at(CENTER_X, 87, LV_INDEV_STATE_PRESSED);
+    pointer_at(CENTER_X, 64, LV_INDEV_STATE_PRESSED);
     assert(activity_count == before_activity + 1 && strcmp(lv_label_get_text(readout), "50") == 0);
     pointer_at(CENTER_X + 10, TOP_Y, LV_INDEV_STATE_PRESSED);
     assert(strcmp(lv_label_get_text(readout), "51") == 0);
@@ -380,11 +417,16 @@ static void settings_cases(lv_indev_t *input)
     state.volume_percent = 50;
     jz_ui_set_state(&state);
 
-    tap(CENTER_X, TUNER_BACK_Y, NO_EVENT);
-    assert(visible("50%  >") && visible("24 dB  >") && visible("设备设置"));
-    assert(visible("未连接  ·  电量未知"));
-    tap(CENTER_X, GAIN_Y, NO_EVENT);
+    tap(CENTER_X, BACK_Y, NO_EVENT);
+    assert(visible("音量") && visible("麦克风") && visible("设置") && visible("未连接"));
+    tap(GAIN_X, TOP_ROW_Y, NO_EVENT);
     assert(visible("麦克风增益") && visible("24") && visible("dB"));
+    lv_obj_t *gain_title = find_label(lv_screen_active(), "麦克风增益", false);
+    assert(gain_title);
+    const lv_font_t *font = lv_obj_get_style_text_font(gain_title, LV_PART_MAIN);
+    lv_font_glyph_dsc_t glyph;
+    assert(lv_font_get_glyph_dsc(font, &glyph, 0x589e, 0) && !glyph.is_placeholder);
+    assert(lv_font_get_glyph_dsc(font, &glyph, 0x76ca, 0) && !glyph.is_placeholder);
     tap(CENTER_X, TOP_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);
     assert(last_value == 15);
     state.mic_gain_db = 15;
@@ -414,45 +456,58 @@ static void settings_cases(lv_indev_t *input)
     state.pairing_pending = false;
     jz_ui_set_state(&state);
     assert(visible("麦克风增益") && visible("24"));
-    tap(CENTER_X, TUNER_BACK_Y, NO_EVENT);
-
-    state.phase = JZ_UI_PHASE_RECORDING;
-    jz_ui_set_state(&state);
-    tap(CENTER_X, VOLUME_Y, NO_EVENT);
-    assert(visible("设备设置"));
-    tap(CENTER_X, MIC_Y, JZ_UI_EVT_STOP);
-    state.phase = JZ_UI_PHASE_IDLE;
-    jz_ui_set_state(&state);
-
-    before = event_count;
-    before_activity = activity_count;
-    pointer_at(CENTER_X, TONE_Y, LV_INDEV_STATE_PRESSED);
-    pointer_at(CENTER_X, 320, LV_INDEV_STATE_PRESSED);
-    pointer_at(CENTER_X, 289, LV_INDEV_STATE_PRESSED);
-    pointer_at(CENTER_X, 250, LV_INDEV_STATE_PRESSED);
-    pointer_at(CENTER_X, 250, LV_INDEV_STATE_RELEASED);
-    assert(event_count == before && activity_count == before_activity + 1);
-    lv_obj_t *about_row = find_label(lv_screen_active(), "关于", false);
-    assert(about_row);
-    lv_area_t about_rect;
-    lv_obj_get_coords(lv_obj_get_parent(about_row), &about_rect);
-    const int about_y = about_rect.y1 + lv_area_get_height(&about_rect) / 2;
-    assert(about_y < 384);
-    tap(CENTER_X, about_y, NO_EVENT);
-    assert(activity_count == before_activity + 2);
-    assert(visible("饺子游") && visible("Dumpling Go") && visible("ALVIN EDGE CLOUD"));
-    assert(visible("开源协议 Apache-2.0"));
-    assert(visible("Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved."));
     tap(CENTER_X, BACK_Y, NO_EVENT);
-    assert(visible("设备设置"));
-    lv_area_t restored;
-    lv_obj_get_coords(lv_obj_get_parent(about_row), &restored);
-    assert(restored.y1 == about_rect.y1);
+
+    tap(360, TEST_ROW_Y, NO_EVENT);
+    assert(visible("屏幕亮度") && visible("70") && visible("熄屏延时  30 秒"));
+    tap(CENTER_X, TOP_Y, JZ_UI_EVT_BRIGHTNESS_CHANGED);
+    assert(last_value == 55);
+    state.brightness_percent = 55;
+    jz_ui_set_state(&state);
+    tap(CENTER_X, 340, NO_EVENT);
+    assert(visible("15 秒") && visible("30 秒") && visible("1 分钟") && visible("2 分钟"));
+    tap(318, 294, JZ_UI_EVT_TIMEOUT_CHANGED);
+    assert(last_value == 120);
+    state.screen_timeout_seconds = 120;
+    jz_ui_set_state(&state);
+    tap(CENTER_X, BACK_Y, NO_EVENT);
+    assert(visible("屏幕亮度") && visible("55"));
+    tap(CENTER_X, BACK_Y, NO_EVENT);
+
+    tap(173, 339, NO_EVENT);
+    assert(visible("时间") && visible("--:--") && visible("从手机校时"));
+    tap(CENTER_X, 350, NO_EVENT);
+    state.connected = true;
+    state.clock_valid = true;
+    state.clock_hour = 15;
+    state.clock_minute = 4;
+    state.clock_month = 12;
+    state.clock_day = 3;
+    state.clock_weekday = 4;
+    jz_ui_set_state(&state);
+    assert(visible("15:04"));
+    tap(CENTER_X, 350, JZ_UI_EVT_SYNC_CLOCK);
+    tap(CENTER_X, BACK_Y, NO_EVENT);
+
+    tap(293, 339, NO_EVENT);
+    assert(visible("饺子游") && visible("Dumpling Go  ·  Apache-2.0") && visible("出品"));
+    assert(visible("github.com/alvin-whn/dumpling-go") && visible("https://alvin-whn.top"));
+    assert(visible("Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved."));
+    tap(CENTER_X, 102, NO_EVENT);
+    tap(CENTER_X, 102, NO_EVENT);
+    assert(!visible("给孙砺远"));
+    tap(CENTER_X, 102, NO_EVENT);
+    assert(visible("给孙砺远") && visible("等你回来，慢慢讲给爸爸听。"));
+    tap(CENTER_X, BACK_Y, NO_EVENT);
+    assert(visible("关于") && visible("github.com/alvin-whn/dumpling-go"));
+    tap(CENTER_X, BACK_Y, NO_EVENT);
+    assert(visible("设置") && visible("音量"));
+    tap(CENTER_X, BACK_Y, JZ_UI_EVT_BACK);
 
     state.page = JZ_UI_PAGE_HOME;
     jz_ui_set_state(&state);
-    assert(visible("中英") && !visible("Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved."));
-    puts("Home, Settings scroll, dial gestures and About passed");
+    assert(visible("韩语") && visible("实时翻译") && !visible("Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved."));
+    puts("Home language and direction, settings, dial gestures, diagnostics, clock and dedication passed");
 }
 
 static fixture_t create_display(void)
@@ -579,9 +634,9 @@ static void exercise_uptime(void)
     lv_tick_inc(UINT32_MAX - 500);
     const uint32_t startup_tick = lv_tick_get();
     fixture_t fixture = open_display(&cookie);
-    tick(125);
+    tick(BOOT_COMPLETE_FRAMES);
     assert(lv_tick_get() < startup_tick);
-    assert(visible("开始对话") && lv_anim_count_running() == 0);
+    assert(visible("实时翻译") && !visible("Dumpling Go") && lv_anim_count_running() == 0);
     const unsigned awake_timers = timer_count();
     const unsigned initial_frames = rendered_frames;
     const unsigned initial_events = event_count;
@@ -652,7 +707,7 @@ static void exercise_uptime(void)
 
         lv_tick_inc(HOUR_MS);
         tick(4);
-        assert(visible("开始对话") && timer_count() == awake_timers && lv_anim_count_running() == 0);
+        assert(visible("实时翻译") && timer_count() == awake_timers && lv_anim_count_running() == 0);
         const size_t current_heap = free_heap();
         if (hour == 3) {
             stable_heap = current_heap;
@@ -679,16 +734,17 @@ static void exercise_display_restarts(void)
     for (unsigned boot = 0; boot < DISPLAY_RESTARTS; ++boot) {
         fixture_t fixture = open_display(&cookies[boot]);
         tick(8);
-        assert(visible("ALVIN EDGE CLOUD"));
+        assert(visible("Dumpling Go") && !visible("ALVIN EDGE CLOUD"));
         switch (boot % 4) {
         case 0:
-            tick(115);
-            assert(visible("开始对话"));
-            tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_START);
+            tick(BOOT_COMPLETE_FRAMES);
+            assert(visible("实时翻译") && !visible("Dumpling Go"));
+            tap(HOME_TRANSLATE_X, HOME_TRANSLATE_Y, JZ_UI_EVT_TRANSLATE);
             break;
         case 1:
-            tap(ACCEPT_X, BUTTON_Y, NO_EVENT);
-            tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_START);
+            tap(HOME_TRANSLATE_X, HOME_TRANSLATE_Y, NO_EVENT);
+            assert(!visible("Dumpling Go"));
+            tap(HOME_TRANSLATE_X, HOME_TRANSLATE_Y, JZ_UI_EVT_TRANSLATE);
             break;
         case 2: {
             const jz_ui_state_t state = {
@@ -703,7 +759,7 @@ static void exercise_display_restarts(void)
             break;
         }
         default:
-            // Teardown before the first splash timer fires, including an active touch.
+            // Tear down while the seal animation is running and a touch is held.
             pointer_at(ACCEPT_X, BUTTON_Y, LV_INDEV_STATE_PRESSED);
             break;
         }
@@ -727,7 +783,7 @@ int main(int argc, char **argv)
     }
 
     fixture_t fixture = initialization_cases();
-    tick(16);
+    tick(BOOT_TITLE_FRAMES);
 
     jz_ui_state_t state = {.battery_percent = -1};
     pairing_cases(&state, fixture.input, argc > 1 ? argv[1] : NULL);

@@ -97,6 +97,10 @@ static bool host_mic_gain_saved;
 static uint8_t host_saved_mic_gain;
 static uint8_t host_pending_mic_gain;
 static unsigned host_mic_gain_commits;
+static uint8_t host_saved_brightness;
+static uint8_t host_pending_brightness;
+static uint8_t host_saved_timeout;
+static uint8_t host_pending_timeout;
 static bool host_allocation_fails;
 static unsigned host_allocation_calls;
 
@@ -143,6 +147,14 @@ static inline esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *handl
 static inline esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *value)
 {
     assert(handle == 1);
+    if (strcmp(key, "brightness_pct") == 0 || strcmp(key, "screen_off_s") == 0) {
+        uint8_t saved = strcmp(key, "brightness_pct") == 0 ? host_saved_brightness : host_saved_timeout;
+        if (saved == UINT8_MAX) {
+            return ESP_ERR_NVS_NOT_FOUND;
+        }
+        *value = saved;
+        return ESP_OK;
+    }
     bool speaker = strcmp(key, "speaker_volume") == 0;
     assert(speaker || strcmp(key, "mic_gain_db") == 0);
     if (!(speaker ? host_volume_saved : host_mic_gain_saved)) {
@@ -157,6 +169,10 @@ static inline esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t
     assert(handle == 1);
     if (strcmp(key, "speaker_volume") == 0) {
         host_pending_volume = value;
+    } else if (strcmp(key, "brightness_pct") == 0) {
+        host_pending_brightness = value;
+    } else if (strcmp(key, "screen_off_s") == 0) {
+        host_pending_timeout = value;
     } else {
         assert(strcmp(key, "mic_gain_db") == 0);
         host_pending_mic_gain = value;
@@ -178,6 +194,14 @@ static inline esp_err_t nvs_commit(nvs_handle_t handle)
         host_mic_gain_saved = true;
         host_pending_mic_gain = UINT8_MAX;
         ++host_mic_gain_commits;
+    }
+    if (host_pending_brightness != UINT8_MAX) {
+        host_saved_brightness = host_pending_brightness;
+        host_pending_brightness = UINT8_MAX;
+    }
+    if (host_pending_timeout != UINT8_MAX) {
+        host_saved_timeout = host_pending_timeout;
+        host_pending_timeout = UINT8_MAX;
     }
     return ESP_OK;
 }

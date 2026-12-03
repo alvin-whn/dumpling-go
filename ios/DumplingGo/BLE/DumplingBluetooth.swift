@@ -32,7 +32,7 @@ final class DumplingBluetooth: NSObject, ObservableObject {
     private static let audioDownID = CBUUID(string: BLEWire.audioDown)
 
     private enum Phase { case receiving, processing, textQueued, playback, waitingDone }
-    private enum Purpose { case hello, uploadCredit, text, playbackBegin, textOnly, cancel }
+    private enum Purpose { case hello, uploadCredit, text, playbackBegin, textOnly, cancel, clockSync }
 
     private struct ControlWrite {
         let data: Data
@@ -300,8 +300,20 @@ final class DumplingBluetooth: NSObject, ObservableObject {
               !helloQueued else { return }
         helloQueued = true
         automaticSourceRequested = deviceInfo.supportsAutomaticSource
-        writes.append(ControlWrite(data: BLEWire.helloRequest(automaticSource: automaticSourceRequested),
+        writes.append(ControlWrite(data: BLEWire.helloRequest(automaticSource: automaticSourceRequested,
+                                                              clockSync: deviceInfo.supportsClockSync),
                                    purpose: .hello, turn: nil))
+        pumpControl()
+    }
+
+    private func queueClockSync() {
+        guard status == .ready, deviceInfo?.supportsClockSync == true, inFlight?.purpose != .clockSync,
+              !writes.contains(where: { $0.purpose == .clockSync }) else { return }
+        let date = Date()
+        guard let seconds = UInt32(exactly: date.timeIntervalSince1970.rounded(.down)),
+              let offset = Int16(exactly: TimeZone.autoupdatingCurrent.secondsFromGMT(for: date) / 60),
+              let data = BLEWire.clockSync(unixSeconds: seconds, offsetMinutes: offset) else { return }
+        writes.append(ControlWrite(data: data, purpose: .clockSync, turn: nil))
         pumpControl()
     }
 
@@ -393,6 +405,8 @@ final class DumplingBluetooth: NSObject, ObservableObject {
         case let .done(id):
             guard exchange?.turn.id == id, exchange?.phase == .waitingDone else { return }
             discardTurn(.done, notifyPeer: false)
+        case .clockRequest:
+            queueClockSync()
         }
     }
 
@@ -607,6 +621,10 @@ extension DumplingBluetooth: @preconcurrency CBCentralManagerDelegate, @preconcu
             return
         }
         if let error {
+            if request.purpose == .clockSync {
+                pumpControl()
+                return
+            }
             let code = (error as? CBATTError)?.code
             let needsPairing = code == .insufficientAuthentication || code == .insufficientEncryption ||
                                code == .insufficientEncryptionKeySize

@@ -14,19 +14,26 @@ LV_FONT_DECLARE(jz_font_pairing);
 enum {
     DISPLAY_SIZE = 466,
     MARK_SIZE = 168,
-    PRODUCER_SIZE = 88,
     PREVIEW_BYTES = 512,
-    PRODUCER_DISPLAY_MS = 650,
-    MARK_DISPLAY_MS = 990,
+    BOOT_DISPLAY_MS = 2460,
+    BOOT_FRAME_MS = 33,
+    BOOT_CENTER_Y = 193,
+    BOOT_DOCK_Y = 64,
+    BOOT_SEAL_SIZE = 183,
+    BOOT_DOCK_SIZE = 64,
     PAIRING_NUMBER_MAX = 999999,
-    TUNER_START_ANGLE = 108,
-    TUNER_SWEEP = 324,
-    TUNER_RADIUS = 204,
-    TUNER_STROKE = 36,
+    TUNER_START_ANGLE = 118,
+    TUNER_SWEEP = 304,
+    TUNER_RADIUS = 218,
+    TUNER_STROKE = 29,
     TUNER_TOUCH_PAD = 24,
     TUNER_DRAG_PAD = 34,
     TUNER_END_SLOP = 12,
     SETTINGS_NAV = 0x100,
+    HOME_PICK = 0x180,
+    HOME_DISMISS,
+    ABOUT_MARK,
+    SETTINGS_DELAY = 0x200,
     INK = 0xF4F7F5,
     MUTED = 0xADB8B8,
     SURFACE = 0x14191C,
@@ -41,10 +48,19 @@ enum {
     GOLD = 0xFFCD85,
     CORAL = 0xFF9187,
     CORAL_INK = 0x320C0C,
+    IVORY = 0xF2E5C8,
+    IVORY_INK = 0x2E352E,
+    GRAPHITE = 0x222C28,
+    HOME_EDGE = 0x4B5850,
+    HUD_FILL = 0x1A2D3A,
+    RETURN_FILL = 0xD4E8FF,
+    RETURN_INK = 0x0D3D77,
 };
 
 extern const uint8_t jz_mark_data[] asm("_binary_jz_mark_rgb565_start");
-extern const uint8_t jz_producer_data[] asm("_binary_jz_producer_rgb565_start");
+extern const uint8_t jz_boot_mark_data[] asm("_binary_jz_boot_mark_rgb565a8_start");
+extern const uint8_t jz_publisher_banner_data[] asm("_binary_jz_publisher_banner_rgb565_start");
+extern const uint8_t jz_dedication_scene_data[] asm("_binary_jz_dedication_scene_rgb565_start");
 
 static const lv_image_dsc_t jz_mark_image = {
     .header = {
@@ -58,30 +74,43 @@ static const lv_image_dsc_t jz_mark_image = {
     .data = jz_mark_data,
 };
 
-static const lv_image_dsc_t jz_producer_image = {
+static const lv_image_dsc_t jz_boot_mark_image = {
     .header = {
         .magic = LV_IMAGE_HEADER_MAGIC,
-        .cf = LV_COLOR_FORMAT_RGB565,
-        .w = PRODUCER_SIZE,
-        .h = PRODUCER_SIZE,
-        .stride = PRODUCER_SIZE * 2,
+        .cf = LV_COLOR_FORMAT_RGB565A8,
+        .w = MARK_SIZE,
+        .h = MARK_SIZE,
+        .stride = MARK_SIZE * 2,
     },
-    .data_size = PRODUCER_SIZE * PRODUCER_SIZE * 2,
-    .data = jz_producer_data,
+    .data_size = MARK_SIZE * MARK_SIZE * 3,
+    .data = jz_boot_mark_data,
+};
+
+static const lv_image_dsc_t jz_publisher_banner = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+               .w = 219, .h = 38, .stride = 438},
+    .data_size = 219 * 38 * 2,
+    .data = jz_publisher_banner_data,
+};
+
+static const lv_image_dsc_t jz_dedication_scene = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+               .w = 326, .h = 138, .stride = 652},
+    .data_size = 326 * 138 * 2,
+    .data = jz_dedication_scene_data,
 };
 
 typedef struct {
-    const char *mode;
-    const char *language_code;
+    const char *name;
     const char *chat_title;
     const char *speak;
     jz_ui_event_t select_event;
 } language_ui_t;
 
 static const language_ui_t languages[JZ_UI_LANG_COUNT] = {
-    [JZ_UI_LANG_EN] = {"中英", "EN", "中英对话", "说英语", JZ_UI_EVT_SELECT_EN},
-    [JZ_UI_LANG_JA] = {"中日", "JA", "中日对话", "说日语", JZ_UI_EVT_SELECT_JA},
-    [JZ_UI_LANG_KO] = {"中韩", "KO", "中韩对话", "说韩语", JZ_UI_EVT_SELECT_KO},
+    [JZ_UI_LANG_EN] = {"英语", "中英对话", "说英语", JZ_UI_EVT_SELECT_EN},
+    [JZ_UI_LANG_JA] = {"日语", "中日对话", "说日语", JZ_UI_EVT_SELECT_JA},
+    [JZ_UI_LANG_KO] = {"韩语", "中韩对话", "说韩语", JZ_UI_EVT_SELECT_KO},
 };
 
 typedef struct {
@@ -93,7 +122,14 @@ typedef enum {
     SETTINGS_LIST,
     SETTINGS_VOLUME,
     SETTINGS_MIC_GAIN,
+    SETTINGS_BRIGHTNESS,
+    SETTINGS_TIMEOUT,
+    SETTINGS_RECORD,
+    SETTINGS_TONE,
+    SETTINGS_TIME,
     SETTINGS_ABOUT,
+    SETTINGS_DEDICATION,
+    SETTINGS_COUNT,
 } settings_page_t;
 
 typedef struct {
@@ -101,23 +137,39 @@ typedef struct {
     const char *unit;
     jz_ui_event_t event;
     uint8_t step;
+    uint8_t minimum;
     uint8_t maximum;
+    uint32_t accent;
 } tuner_config_t;
 
 static const tuner_config_t tuner_config[] = {
-    [SETTINGS_VOLUME] = {"扬声器音量", "%", JZ_UI_EVT_VOLUME_CHANGED, 1, 100},
-    [SETTINGS_MIC_GAIN] = {"麦克风增益", " dB", JZ_UI_EVT_MIC_GAIN_CHANGED, 3, 30},
+    [SETTINGS_VOLUME] = {"扬声器音量", "%", JZ_UI_EVT_VOLUME_CHANGED, 1, 0, 100, 0x78AAFF},
+    [SETTINGS_MIC_GAIN] = {"麦克风增益", " dB", JZ_UI_EVT_MIC_GAIN_CHANGED, 3, 0, 30, 0x62DAC2},
+    [SETTINGS_BRIGHTNESS] = {"屏幕亮度", "%", JZ_UI_EVT_BRIGHTNESS_CHANGED, 1, 10, 100, 0xF7CD65},
 };
 
 static void show_settings(settings_page_t page);
+static void show_language_picker(bool selecting);
+static lv_obj_t *settings_container(lv_obj_t *parent, int x, int y, int width, int height);
+
+static const uint8_t timeout_choices[] = {15, 30, 60, 120};
 
 static struct {
     jz_ui_event_cb_t on_event;
     void *event_context;
     lv_obj_t *app_screen;
     lv_obj_t *page_root;
+    lv_obj_t *wake_shield;
     lv_obj_t *splash;
     lv_timer_t *splash_timer;
+    struct {
+        lv_obj_t *veil;
+        lv_obj_t *trace;
+        lv_obj_t *mark;
+        lv_obj_t *title;
+        lv_obj_t *subtitle;
+        uint32_t started;
+    } boot;
     struct {
         lv_obj_t *root;
         lv_obj_t *number;
@@ -131,22 +183,52 @@ static struct {
     } pairing;
     lv_obj_t *armed_button;
     struct {
-        lv_obj_t *list;
+        button_t link;
+        lv_obj_t *battery;
+        lv_obj_t *battery_fill;
+        lv_obj_t *battery_text;
+        lv_obj_t *lightning;
+        lv_obj_t *flow;
+        int8_t percent;
+        bool charging;
+    } hud;
+    struct {
+        lv_obj_t *root;
+        lv_obj_t *mark;
+        lv_obj_t *chooser;
+        lv_obj_t *chinese;
+        lv_obj_t *clock;
+        button_t foreign;
+        button_t choices[JZ_UI_LANG_COUNT];
+    } home;
+    struct {
+        lv_obj_t *views[SETTINGS_COUNT];
         lv_obj_t *tuner;
-        lv_obj_t *about;
-        lv_obj_t *volume_value;
-        lv_obj_t *mic_gain_value;
         lv_obj_t *tuner_title;
         lv_obj_t *tuner_value;
         lv_obj_t *tuner_unit;
+        lv_obj_t *tuner_min;
         lv_obj_t *tuner_max;
         lv_obj_t *arc;
         lv_obj_t *touch;
-        button_t volume_entry;
-        button_t mic_gain_entry;
+        button_t timeout_opener;
+        button_t timeout_options[sizeof(timeout_choices)];
+        button_t record;
+        button_t stop_record;
+        button_t tone;
+        button_t stop_tone;
+        button_t sync;
+        lv_obj_t *record_detail;
+        lv_obj_t *tone_detail;
+        lv_obj_t *clock_value;
+        lv_obj_t *clock_date;
+        lv_obj_t *clock_status;
         settings_page_t page;
         uint8_t volume;
         uint8_t mic_gain;
+        uint8_t brightness;
+        uint32_t about_at;
+        uint8_t about_taps;
         int last_angle;
         bool editing;
         bool enabled;
@@ -157,9 +239,6 @@ static struct {
     lv_obj_t *original;
     lv_obj_t *translated;
     lv_obj_t *full_text_hint;
-    button_t mode[JZ_UI_LANG_COUNT];
-    lv_obj_t *mode_code[JZ_UI_LANG_COUNT];
-    lv_obj_t *mode_mark[JZ_UI_LANG_COUNT];
     button_t local;
     button_t other;
     button_t speak;
@@ -167,12 +246,11 @@ static struct {
     button_t back;
     button_t stop;
     button_t replay;
-    button_t mic_test;
-    button_t tone_test;
     jz_ui_page_t page;
     jz_ui_lang_t language;
     bool page_built;
     bool direction_controls;
+    bool screen_off;
 } ui;
 
 static void set_text(lv_obj_t *label, const char *text)
@@ -325,7 +403,7 @@ static void on_button_event(lv_event_t *event)
         return;
     }
 
-    const bool available = !ui.splash && button_on_active_page(object) &&
+    const bool available = !ui.splash && !ui.screen_off && button_on_active_page(object) &&
                            (object != ui.pairing.accept || ui.pairing.number_drawn) &&
                            !lv_obj_has_state(object, LV_STATE_DISABLED) &&
                            !lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN);
@@ -338,11 +416,31 @@ static void on_button_event(lv_event_t *event)
     ui.armed_button = NULL;
     if (armed && available && inside_button(object, lv_event_get_indev(event))) {
         const uintptr_t action = (uintptr_t)lv_event_get_user_data(event);
-        if (action >= SETTINGS_NAV && action <= SETTINGS_NAV + SETTINGS_ABOUT) {
+        if (action >= SETTINGS_NAV && action < SETTINGS_NAV + SETTINGS_COUNT) {
+            if ((ui.settings.page == SETTINGS_RECORD || ui.settings.page == SETTINGS_TONE) &&
+                action == SETTINGS_NAV + SETTINGS_LIST && ui.on_event) {
+                ui.on_event(JZ_UI_EVT_CANCEL_TEST, 0, ui.event_context);
+            }
             show_settings((settings_page_t)(action - SETTINGS_NAV));
             notify_activity();
+        } else if (action == HOME_PICK || action == HOME_DISMISS) {
+            show_language_picker(action == HOME_PICK);
+            notify_activity();
+        } else if (action == ABOUT_MARK) {
+            ui.settings.about_taps = lv_tick_elaps(ui.settings.about_at) <= 1200
+                                         ? ui.settings.about_taps + 1 : 1;
+            ui.settings.about_at = lv_tick_get();
+            if (ui.settings.about_taps == 3) {
+                show_settings(SETTINGS_DEDICATION);
+            }
+            notify_activity();
+        } else if (action >= SETTINGS_DELAY && action <= SETTINGS_DELAY + 120 && ui.on_event) {
+            ui.on_event(JZ_UI_EVT_TIMEOUT_CHANGED, (uint8_t)(action - SETTINGS_DELAY), ui.event_context);
         } else if (ui.on_event) {
             ui.on_event((jz_ui_event_t)action, 0, ui.event_context);
+            if (ui.page == JZ_UI_PAGE_HOME && action <= JZ_UI_EVT_SELECT_KO) {
+                show_language_picker(false);
+            }
         }
     }
 }
@@ -389,22 +487,186 @@ static void add_frame(lv_obj_t *screen)
     panel(screen, 6, 6, 454, 454, 0x000000, 0x172321, LV_RADIUS_CIRCLE);
 }
 
+typedef enum { ICON_VOLUME, ICON_MIC, ICON_RECORD, ICON_TONE, ICON_SUN, ICON_TIME } icon_t;
+
+static void stroke(lv_obj_t *parent, const lv_point_precise_t *points, uint32_t count, uint32_t color)
+{
+    lv_obj_t *line = lv_line_create(parent);
+    lv_line_set_points(line, points, count);
+    lv_obj_set_style_line_width(line, 3, 0);
+    lv_obj_set_style_line_color(line, lv_color_hex(color), 0);
+    lv_obj_set_style_line_rounded(line, true, 0);
+    lv_obj_set_pos(line, 0, 0);
+}
+
+static void empty_shape(lv_obj_t *parent, int x, int y, int width, int height, int radius, uint32_t color)
+{
+    lv_obj_t *shape = panel(parent, x, y, width, height, 0, color, radius);
+    lv_obj_set_style_bg_opa(shape, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(shape, 3, 0);
+}
+
+static void draw_icon(lv_obj_t *parent, icon_t type, int x, int y, uint32_t color)
+{
+    static const lv_point_precise_t loudspeaker[] = {{3, 12}, {9, 12}, {16, 6}, {16, 28}, {9, 22}, {3, 22}, {3, 12}};
+    static const lv_point_precise_t waves[][4] = {
+        {{22, 11}, {25, 14}, {25, 20}, {22, 23}},
+        {{27, 7}, {32, 13}, {32, 21}, {27, 27}},
+    };
+    static const lv_point_precise_t microphone[] = {{7, 14},{7, 21},{11, 26},{17, 28},{23, 26},{27, 21},{27, 14}};
+    static const lv_point_precise_t stand[] = {{17, 28}, {17, 33}};
+    static const lv_point_precise_t hands[] = {{17, 8}, {17, 17}, {23, 20}};
+    static const lv_point_precise_t rays[][2] = {
+        {{17, 1}, {17, 5}}, {{28, 6}, {25, 9}}, {{33, 17}, {29, 17}}, {{28, 28}, {25, 25}},
+        {{17, 33}, {17, 29}}, {{6, 28}, {9, 25}}, {{1, 17}, {5, 17}}, {{6, 6}, {9, 9}},
+    };
+    lv_obj_t *icon = settings_container(parent, x, y, 35, 35);
+    switch (type) {
+    case ICON_VOLUME:
+        stroke(icon, loudspeaker, 7, color);
+        for (unsigned i = 0; i < 2; ++i) stroke(icon, waves[i], 4, color);
+        break;
+    case ICON_MIC:
+        empty_shape(icon, 12, 2, 11, 21, 6, color);
+        stroke(icon, microphone, 7, color);
+        stroke(icon, stand, 2, color);
+        break;
+    case ICON_RECORD: {
+        static const int height[] = {12, 23, 33, 20, 11};
+        for (unsigned i = 0; i < sizeof(height) / sizeof(height[0]); ++i) {
+            panel(icon, 2 + (int)i * 7, (35 - height[i]) / 2, 3, height[i], color, color, 2);
+        }
+        break;
+    }
+    case ICON_TONE:
+        empty_shape(icon, 5, 1, 25, 33, 5, color);
+        empty_shape(icon, 11, 14, 13, 13, 7, color);
+        panel(icon, 16, 7, 3, 3, color, color, 2);
+        break;
+    case ICON_SUN:
+        empty_shape(icon, 10, 10, 15, 15, 8, color);
+        for (unsigned i = 0; i < sizeof(rays) / sizeof(rays[0]); ++i) stroke(icon, rays[i], 2, color);
+        break;
+    case ICON_TIME:
+        empty_shape(icon, 1, 1, 33, 33, 17, color);
+        stroke(icon, hands, 3, color);
+        break;
+    }
+}
+
+static void symbol(lv_obj_t *parent, const char *text, int x, int y, uint32_t color)
+{
+    lv_obj_t *object = lv_label_create(parent);
+    lv_obj_set_style_text_font(object, LV_FONT_DEFAULT, 0);
+    lv_obj_set_style_text_color(object, lv_color_hex(color), 0);
+    lv_label_set_text(object, text);
+    lv_obj_set_pos(object, x, y);
+}
+
+static void tilt_badge(lv_obj_t *object, int degrees)
+{
+    lv_obj_set_style_transform_pivot_x(object, 46, 0);
+    lv_obj_set_style_transform_pivot_y(object, 17, 0);
+    lv_obj_set_style_transform_rotation(object, degrees * 10, 0);
+}
+
+static void charge_light_position(void *object, int32_t x)
+{
+    lv_obj_set_x(object, x);
+}
+
+static void build_status_bar(lv_obj_t *parent, bool home)
+{
+    ui.hud.percent = -2;
+    ui.hud.charging = false;
+    ui.hud.link = button(parent, "未连接", JZ_UI_EVT_LINK_RETRY, 69, 67, 92, 35, HUD_FILL, INK);
+    lv_obj_set_style_border_color(ui.hud.link.object, lv_color_hex(0x577485), 0);
+    lv_obj_align(ui.hud.link.label, LV_ALIGN_RIGHT_MID, -8, -1);
+    symbol(ui.hud.link.object, LV_SYMBOL_BLUETOOTH, 8, 9, 0xA0D4ED);
+    tilt_badge(ui.hud.link.object, -37);
+
+    lv_obj_t *meter = settings_container(parent, 305, 67, 100, 35);
+    ui.hud.battery = panel(meter, 0, 0, 92, 35, 0x182923, 0x698C7E, 18);
+    lv_obj_set_style_clip_corner(ui.hud.battery, true, 0);
+    ui.hud.battery_fill = panel(ui.hud.battery, 0, 0, 1, 33, 0x2A463C, 0x2A463C, 0);
+    ui.hud.flow = panel(ui.hud.battery_fill, -12, 0, 12, 35, 0x587C66, 0x587C66, 0);
+    lv_obj_set_style_bg_opa(ui.hud.flow, LV_OPA_40, 0);
+    lv_obj_set_style_border_width(ui.hud.flow, 0, 0);
+    ui.hud.battery_text = label(ui.hud.battery, "--", &jz_font_ui, INK, LV_TEXT_ALIGN_CENTER, 0, 5, 90);
+    ui.hud.lightning = lv_label_create(ui.hud.battery);
+    lv_label_set_text(ui.hud.lightning, LV_SYMBOL_CHARGE);
+    set_text_color(ui.hud.lightning, 0xD9FFBA);
+    lv_obj_set_pos(ui.hud.lightning, 13, 10);
+    panel(meter, 91, 11, 6, 13, 0x698C7E, 0x698C7E, 3);
+    tilt_badge(meter, 37);
+    set_visible(ui.hud.lightning, false);
+    set_visible(ui.hud.flow, false);
+    if (!home) center_label(parent, "设置", &jz_font_heading, INK, 41, 118);
+}
+
+static button_t back_capsule(lv_obj_t *parent, unsigned action)
+{
+    button_t back = button(parent, "返回", action, 168, 403, 130, 44, RETURN_FILL, RETURN_INK);
+    lv_obj_align(back.label, LV_ALIGN_CENTER, 10, 0);
+    symbol(back.object, LV_SYMBOL_LEFT, 34, 14, RETURN_INK);
+    return back;
+}
+
+static void show_language_picker(bool selecting)
+{
+    ui.armed_button = NULL;
+    wait_for_touch_release();
+    set_visible(ui.home.root, !selecting);
+    set_visible(ui.home.chooser, selecting);
+}
+
 static void build_home(void)
 {
-    center_label(ui.page_root, "语音翻译", &jz_font_body, INK, 88, 244);
+    lv_obj_t *home = ui.home.root = settings_container(ui.page_root, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
+    build_status_bar(home, true);
+    ui.home.mark = add_mark(home, 32, 64);
+    set_visible(ui.home.mark, !ui.splash);
+    lv_obj_t *card = panel(home, 28, 134, 410, 197, 0x252E29, HOME_EDGE, 59);
+    lv_obj_set_style_bg_grad_color(card, lv_color_hex(0x12191A), 0);
+    lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_VER, 0);
+    ui.home.chinese = panel(home, 60, 156, 196, 48, 0x37443C, 0x829289, 15);
+    label(ui.home.chinese, "中文", &jz_font_body, INK, LV_TEXT_ALIGN_LEFT, 12, 8, 124);
+    ui.home.foreign = button(home, "英语", HOME_PICK, 60, 262, 196, 48, GRAPHITE, INK);
+    lv_obj_set_style_radius(ui.home.foreign.object, 15, 0);
+    lv_obj_set_style_text_font(ui.home.foreign.label, &jz_font_body, 0);
+    lv_obj_align(ui.home.foreign.label, LV_ALIGN_LEFT_MID, 12, 0);
+    symbol(ui.home.foreign.object, LV_SYMBOL_DOWN, 164, 16, 0xB0C8BA);
+    button_t swap = button(home, "互换", JZ_UI_EVT_HOME_SWAP, 60, 210, 119, 44, 0x30483D, INK);
+    lv_obj_set_style_border_color(swap.object, lv_color_hex(0x6E8A7A), 0);
+    lv_obj_align(swap.label, LV_ALIGN_CENTER, 9, 0);
+    symbol(swap.object, LV_SYMBOL_REFRESH, 24, 14, 0xB6DCC5);
+    panel(home, 187, 231, 58, 1, HOME_EDGE, HOME_EDGE, 0);
+
+    button_t translate = button(home, "实时翻译", JZ_UI_EVT_TRANSLATE, 277, 157, 136, 151, IVORY, IVORY_INK);
+    lv_obj_set_style_radius(translate.object, 36, 0);
+    lv_obj_set_style_bg_grad_color(translate.object, lv_color_hex(0xDECFAC), 0);
+    lv_obj_set_style_bg_grad_dir(translate.object, LV_GRAD_DIR_VER, 0);
+    lv_obj_align(translate.label, LV_ALIGN_BOTTOM_MID, 0, -22);
+    panel(translate.object, 38, 25, 60, 60, 0x35483E, 0x697866, 30);
+    draw_icon(translate.object, ICON_MIC, 51, 38, IVORY);
+    ui.status = center_label(home, "", &jz_font_ui, MUTED, 341, 322);
+    lv_obj_t *clock = panel(home, 89, 370, 136, 48, 0x1B2321, HOME_EDGE, 24);
+    draw_icon(clock, ICON_TIME, 12, 7, 0xD7E4D8);
+    ui.home.clock = label(clock, "--:--", &jz_font_ui, INK, LV_TEXT_ALIGN_CENTER, 44, 9, 83);
+    button_t settings = button(home, "设置", JZ_UI_EVT_OPEN_SETTINGS, 241, 370, 136, 48, 0x26382F, INK);
+    lv_obj_align(settings.label, LV_ALIGN_CENTER, 9, 0);
+    symbol(settings.object, LV_SYMBOL_SETTINGS, 30, 16, 0xE8F2E9);
+    lv_obj_set_style_border_color(settings.object, lv_color_hex(0x748A7C), 0);
+
+    lv_obj_t *chooser = ui.home.chooser = settings_container(ui.page_root, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
+    center_label(chooser, "选择外语", &jz_font_body, INK, 43, 230);
     for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
-        ui.mode[i] = button(ui.page_root, languages[i].mode, languages[i].select_event,
-                            68 + i * 114, 152, 102, 116, SURFACE, INK);
-        lv_obj_t *tile = ui.mode[i].object;
-        lv_obj_set_style_radius(tile, 24, LV_PART_MAIN);
-        lv_obj_set_style_text_font(ui.mode[i].label, &jz_font_heading, LV_PART_MAIN);
-        lv_obj_align(ui.mode[i].label, LV_ALIGN_TOP_MID, 0, 31);
-        ui.mode_code[i] = label(tile, languages[i].language_code, &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 10, 76, 82);
-        lv_obj_set_style_text_letter_space(ui.mode_code[i], 2, LV_PART_MAIN);
-        ui.mode_mark[i] = panel(tile, 38, 15, 26, 4, JADE, JADE, LV_RADIUS_CIRCLE);
+        ui.home.choices[i] = button(chooser, languages[i].name, languages[i].select_event,
+                                    84, 135 + 67 * (int)i, 298, 57, GRAPHITE, INK);
+        lv_obj_align(ui.home.choices[i].label, LV_ALIGN_LEFT_MID, 23, 0);
     }
-    button(ui.page_root, "开始对话", JZ_UI_EVT_START, 113, 319, 240, 63, JADE, JADE_INK);
-    button(ui.page_root, "设置", JZ_UI_EVT_OPEN_SETTINGS, 171, 396, 124, 46, CONTROL, INK);
+    back_capsule(chooser, HOME_DISMISS);
+    set_visible(chooser, false);
 }
 
 static lv_obj_t *caption(lv_obj_t *parent, const char *heading, int x, int y,
@@ -446,68 +708,45 @@ static lv_obj_t *settings_container(lv_obj_t *parent, int x, int y, int width, i
     return object;
 }
 
-static button_t settings_row(lv_obj_t *parent, const char *title, unsigned action, int y)
-{
-    button_t row = button(parent, title, action, 4, y, 286, 56, SURFACE, INK);
-    lv_obj_set_style_radius(row.object, 18, LV_PART_MAIN);
-    lv_obj_set_style_text_font(row.label, &jz_font_body, LV_PART_MAIN);
-    lv_obj_align(row.label, LV_ALIGN_LEFT_MID, 16, 0);
-    return row;
-}
-
-static lv_obj_t *settings_accessory(button_t row, const char *text, uint32_t color)
-{
-    lv_obj_t *accessory = lv_label_create(row.object);
-    lv_obj_set_style_text_font(accessory, &jz_font_ui, LV_PART_MAIN);
-    lv_obj_set_style_text_color(accessory, lv_color_hex(color), LV_PART_MAIN);
-    lv_label_set_text(accessory, text);
-    lv_obj_align(accessory, LV_ALIGN_RIGHT_MID, -15, 0);
-    return accessory;
-}
-
-static void on_settings_scroll_begin(lv_event_t *event)
-{
-    lv_indev_t *input = lv_indev_active();
-    // LVGL also announces the release animation as a scroll begin.
-    if (input && lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED && !ui.splash &&
-        button_on_active_page(lv_event_get_current_target_obj(event))) {
-        notify_activity();
-    }
-}
-
 static void build_settings_list(void)
 {
-    lv_obj_t *list = ui.settings.list = settings_container(ui.page_root, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
-    center_label(list, "设备设置", &jz_font_body, INK, 62, 268);
-    ui.status = center_label(list, "", &jz_font_ui, MUTED, 94, 318);
-    lv_obj_set_height(ui.status, 26);
-
-    lv_obj_t *scroll = settings_container(list, 82, 124, 302, 260);
-    lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
-    lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(scroll, LV_SCROLLBAR_MODE_ON);
-    lv_obj_set_style_bg_color(scroll, lv_color_hex(JADE_LINE), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(scroll, LV_OPA_COVER, LV_PART_SCROLLBAR);
-    lv_obj_set_style_width(scroll, 3, LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_right(scroll, 2, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(scroll, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
-    lv_obj_add_event_cb(scroll, on_settings_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL);
-
-    ui.settings.volume_entry = settings_row(scroll, tuner_config[SETTINGS_VOLUME].title, SETTINGS_NAV + SETTINGS_VOLUME, 0);
-    ui.settings.volume_value = settings_accessory(ui.settings.volume_entry, "", JADE_TEXT);
-    ui.settings.mic_gain_entry = settings_row(scroll, tuner_config[SETTINGS_MIC_GAIN].title, SETTINGS_NAV + SETTINGS_MIC_GAIN, 65);
-    ui.settings.mic_gain_value = settings_accessory(ui.settings.mic_gain_entry, "", JADE_TEXT);
-    ui.mic_test = settings_row(scroll, "麦克风录播", JZ_UI_EVT_TEST_MIC, 130);
-    ui.stop = settings_row(scroll, "结束录音", JZ_UI_EVT_STOP, 130);
-    ui.tone_test = settings_row(scroll, "播放测试音", JZ_UI_EVT_TEST_TONE, 195);
-    settings_accessory(settings_row(scroll, "关于", SETTINGS_NAV + SETTINGS_ABOUT, 260), ">", MUTED);
-    button(list, "返回", JZ_UI_EVT_BACK, 163, 395, 140, 48, CONTROL, INK);
+    static const struct {
+        const char *text;
+        settings_page_t page;
+        icon_t icon;
+        int x, y, diameter;
+        uint32_t top, bottom, ink;
+    } entries[] = {
+        {"音量", SETTINGS_VOLUME, ICON_VOLUME, 173, 145, 108, 0x487CE5, 0x263687, 0xFFFFFF},
+        {"麦克风", SETTINGS_MIC_GAIN, ICON_MIC, 293, 145, 108, 0x298E80, 0x0A554B, 0xFFFFFF},
+        {"录播测试", SETTINGS_RECORD, ICON_RECORD, 106, 242, 114, 0xCE5892, 0x821E54, 0xFFFFFF},
+        {"音量测试", SETTINGS_TONE, ICON_TONE, 233, 242, 108, 0xFF996A, 0xDB673B, 0x32180F},
+        {"亮度", SETTINGS_BRIGHTNESS, ICON_SUN, 360, 242, 114, 0xF8D464, 0xD8A13A, 0x34240B},
+        {"时间", SETTINGS_TIME, ICON_TIME, 173, 339, 108, 0x64D4EC, 0x339ABB, 0x0A2D42},
+        {"关于", SETTINGS_ABOUT, ICON_TIME, 293, 339, 108, 0x25534A, 0x15312A, 0xFFF3D6},
+    };
+    lv_obj_t *list = ui.settings.views[SETTINGS_LIST] = settings_container(ui.page_root, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
+    build_status_bar(list, false);
+    for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
+        const int diameter = entries[i].diameter;
+        button_t orb = button(list, entries[i].text, SETTINGS_NAV + entries[i].page,
+                              entries[i].x - diameter / 2, entries[i].y - diameter / 2,
+                              diameter, diameter, entries[i].top, entries[i].ink);
+        lv_obj_set_style_bg_grad_color(orb.object, lv_color_hex(entries[i].bottom), 0);
+        lv_obj_set_style_bg_grad_dir(orb.object, LV_GRAD_DIR_VER, 0);
+        lv_obj_align(orb.label, LV_ALIGN_CENTER, 0, diameter * 17 / 100);
+        if (entries[i].page == SETTINGS_ABOUT) {
+            add_mark(orb.object, 21, 35);
+        } else {
+            draw_icon(orb.object, entries[i].icon, (diameter - 35) / 2, diameter * 37 / 100 - 17, entries[i].ink);
+        }
+    }
+    back_capsule(list, JZ_UI_EVT_BACK);
 }
 
 static bool tuner_is_open(void)
 {
-    return ui.settings.page == SETTINGS_VOLUME || ui.settings.page == SETTINGS_MIC_GAIN;
+    return ui.settings.page >= SETTINGS_VOLUME && ui.settings.page <= SETTINGS_BRIGHTNESS;
 }
 
 static const tuner_config_t *current_tuner(void)
@@ -517,8 +756,10 @@ static const tuner_config_t *current_tuner(void)
 
 static uint8_t saved_tuner_position(void)
 {
-    const unsigned value = ui.settings.page == SETTINGS_VOLUME ? ui.settings.volume : ui.settings.mic_gain;
-    return (uint8_t)(value / current_tuner()->step);
+    const tuner_config_t *config = current_tuner();
+    const unsigned value = ui.settings.page == SETTINGS_VOLUME ? ui.settings.volume :
+                           ui.settings.page == SETTINGS_MIC_GAIN ? ui.settings.mic_gain : ui.settings.brightness;
+    return (uint8_t)((LV_MAX(value, config->minimum) - config->minimum) / config->step);
 }
 
 static void show_tuner_position(uint8_t position)
@@ -526,7 +767,7 @@ static void show_tuner_position(uint8_t position)
     const tuner_config_t *config = current_tuner();
     lv_arc_set_value(ui.settings.arc, position);
     char value[sizeof("65025")];
-    snprintf(value, sizeof(value), "%u", (unsigned)position * config->step);
+    snprintf(value, sizeof(value), "%u", (unsigned)position * config->step + config->minimum);
     set_text(ui.settings.tuner_value, value);
 }
 
@@ -567,7 +808,7 @@ static bool preview_tuner_point(lv_event_t *event, bool first)
 
     ui.settings.last_angle = angle;
     const tuner_config_t *config = current_tuner();
-    const int steps = config->maximum / config->step;
+    const int steps = (config->maximum - config->minimum) / config->step;
     show_tuner_position((uint8_t)((angle * steps + TUNER_SWEEP / 2) / TUNER_SWEEP));
     return true;
 }
@@ -595,7 +836,7 @@ static void on_tuner_event(lv_event_t *event)
         const uint8_t position = (uint8_t)lv_arc_get_value(ui.settings.arc);
         if (commit && position != saved_tuner_position() && ui.on_event) {
             const tuner_config_t *config = current_tuner();
-            ui.on_event(config->event, (uint8_t)(position * config->step), ui.event_context);
+            ui.on_event(config->event, (uint8_t)(position * config->step + config->minimum), ui.event_context);
         } else {
             show_tuner_position(saved_tuner_position());
         }
@@ -625,11 +866,16 @@ static void build_settings_tuner(void)
     lv_obj_set_style_radius(arc, LV_RADIUS_CIRCLE, LV_PART_KNOB);
     lv_obj_set_style_pad_all(arc, 3, LV_PART_KNOB);
 
-    ui.settings.tuner_title = center_label(tuner, "", &jz_font_body, INK, 156, 200);
-    ui.settings.tuner_value = center_label(tuner, "", &jz_font_pairing, INK, 206, 170);
-    ui.settings.tuner_unit = center_label(tuner, "", &jz_font_ui, JADE_TEXT, 269, 120);
-    label(tuner, "0", &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 126, 363, 54);
-    ui.settings.tuner_max = label(tuner, "", &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 286, 363, 54);
+    static const icon_t icons[] = {ICON_VOLUME, ICON_MIC, ICON_SUN};
+    for (unsigned i = 0; i < sizeof(icons) / sizeof(icons[0]); ++i) {
+        lv_obj_t *emblem = ui.settings.views[SETTINGS_VOLUME + i] = panel(tuner, 200, 100, 66, 66, GRAPHITE, HOME_EDGE, 33);
+        draw_icon(emblem, icons[i], 16, 15, tuner_config[SETTINGS_VOLUME + i].accent);
+    }
+    ui.settings.tuner_title = center_label(tuner, "", &jz_font_body, INK, 178, 250);
+    ui.settings.tuner_value = center_label(tuner, "", &jz_font_pairing, INK, 230, 180);
+    ui.settings.tuner_unit = label(tuner, "", &jz_font_body, JADE_TEXT, LV_TEXT_ALIGN_LEFT, 295, 261, 70);
+    ui.settings.tuner_min = label(tuner, "", &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 117, 368, 54);
+    ui.settings.tuner_max = label(tuner, "", &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 295, 368, 54);
 
     lv_obj_t *touch = ui.settings.touch = settings_container(tuner, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
     lv_obj_add_flag(touch, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
@@ -637,44 +883,123 @@ static void build_settings_tuner(void)
     lv_obj_add_event_cb(touch, on_tuner_event, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(touch, on_tuner_event, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(touch, on_tuner_event, LV_EVENT_PRESS_LOST, NULL);
-    button(tuner, "返回", SETTINGS_NAV + SETTINGS_LIST, 182, 344, 102, 48, CONTROL, INK);
+    ui.settings.timeout_opener = button(tuner, "熄屏延时", SETTINGS_NAV + SETTINGS_TIMEOUT,
+                                       129, 316, 208, 48, 0x29211A, 0xFFF0CE);
+    lv_obj_set_style_border_color(ui.settings.timeout_opener.object, lv_color_hex(0x796630), 0);
+    back_capsule(tuner, SETTINGS_NAV + SETTINGS_LIST);
+}
+
+static lv_obj_t *settings_screen(settings_page_t page)
+{
+    lv_obj_t *root = settings_container(ui.page_root, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
+    ui.settings.views[page] = root;
+    return root;
+}
+
+static button_t diagnostic_action(lv_obj_t *parent, const char *title, unsigned action, icon_t icon,
+                                  uint32_t fill, uint32_t accent)
+{
+    button_t button_view = button(parent, title, action, 142, 116, 182, 182, fill, INK);
+    lv_obj_set_style_border_color(button_view.object, lv_color_hex(accent), 0);
+    draw_icon(button_view.object, icon, 73, 46, accent);
+    lv_obj_set_style_text_font(button_view.label, &jz_font_body, 0);
+    lv_obj_align(button_view.label, LV_ALIGN_BOTTOM_MID, 0, -44);
+    return button_view;
+}
+
+static void build_more_settings(void)
+{
+    lv_obj_t *timeout = settings_screen(SETTINGS_TIMEOUT);
+    center_label(timeout, "熄屏延时", &jz_font_heading, GOLD, 116, 230);
+    static const char *const duration[] = {"15 秒", "30 秒", "1 分钟", "2 分钟"};
+    for (unsigned i = 0; i < sizeof(timeout_choices); ++i) {
+        ui.settings.timeout_options[i] = button(timeout, duration[i], SETTINGS_DELAY + timeout_choices[i],
+                                               70 + 170 * (i % 2), 182 + 79 * (i / 2), 156, 64, 0x29211A, INK);
+    }
+    back_capsule(timeout, SETTINGS_NAV + SETTINGS_BRIGHTNESS);
+
+    lv_obj_t *record = settings_screen(SETTINGS_RECORD);
+    center_label(record, "录播测试", &jz_font_body, INK, 43, 218);
+    ui.settings.record = diagnostic_action(record, "开始录音", JZ_UI_EVT_TEST_MIC, ICON_MIC, 0x431E32, 0xEE84B9);
+    ui.settings.stop_record = diagnostic_action(record, "结束录音", JZ_UI_EVT_STOP, ICON_RECORD, 0x552039, 0xEE84B9);
+    ui.settings.record_detail = center_label(record, "", &jz_font_ui, 0xF7B6D4, 337, 332);
+    back_capsule(record, SETTINGS_NAV + SETTINGS_LIST);
+
+    lv_obj_t *tone = settings_screen(SETTINGS_TONE);
+    center_label(tone, "音量测试", &jz_font_body, INK, 43, 218);
+    ui.settings.tone = diagnostic_action(tone, "播放测试音", JZ_UI_EVT_TEST_TONE, ICON_VOLUME, 0x4B2A1C, 0xFFAD78);
+    ui.settings.stop_tone = diagnostic_action(tone, "停止播放", JZ_UI_EVT_STOP, ICON_RECORD, 0x5A2C1B, 0xFFAD78);
+    ui.settings.tone_detail = center_label(tone, "", &jz_font_ui, 0xFFCBAB, 337, 332);
+    back_capsule(tone, SETTINGS_NAV + SETTINGS_LIST);
+
+    lv_obj_t *time_page = settings_screen(SETTINGS_TIME);
+    center_label(time_page, "时间", &jz_font_heading, INK, 42, 150);
+    panel(time_page, 202, 97, 62, 62, 0x193544, 0x193544, 31);
+    draw_icon(time_page, ICON_TIME, 216, 111, 0x8AE2EF);
+    ui.settings.clock_value = center_label(time_page, "--:--", &jz_font_pairing, INK, 171, 292);
+    ui.settings.clock_date = center_label(time_page, "", &jz_font_ui, INK, 248, 300);
+    ui.settings.clock_status = center_label(time_page, "", &jz_font_ui, 0x8AE2EF, 285, 336);
+    ui.settings.sync = button(time_page, "从手机校时", JZ_UI_EVT_SYNC_CLOCK, 123, 326, 220, 50, 0xA6E5EC, 0x133B49);
+    back_capsule(time_page, SETTINGS_NAV + SETTINGS_LIST);
 }
 
 static void build_settings_about(void)
 {
-    lv_obj_t *about = ui.settings.about = settings_container(ui.page_root, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
-    center_label(about, "关于", &jz_font_body, MUTED, 72, 160);
-    center_label(about, "饺子游", &jz_font_heading, INK, 114, 220);
-    lv_obj_t *name = center_label(about, "Dumpling Go", &jz_font_ui, JADE_TEXT, 155, 240);
-    lv_obj_set_style_text_letter_space(name, 1, LV_PART_MAIN);
-    panel(about, 133, 193, 200, 1, LINE, LINE, 0);
-    lv_obj_t *producer = center_label(about, "ALVIN EDGE CLOUD", &jz_font_ui, INK, 211, 292);
-    lv_obj_set_style_text_letter_space(producer, 2, LV_PART_MAIN);
-    center_label(about, "出品", &jz_font_ui, MUTED, 240, 120);
-    center_label(about, "开源协议 Apache-2.0", &jz_font_body, JADE_TEXT, 278, 290);
+    lv_obj_t *about = settings_screen(SETTINGS_ABOUT);
+    center_label(about, "关于", &jz_font_ui, MUTED, 39, 160);
+    button_t seal = button(about, "", ABOUT_MARK, 195, 64, 76, 76, 0x0C1615, INK);
+    add_mark(seal.object, 1, 74);
+    center_label(about, "饺子游", &jz_font_heading, INK, 146, 220);
+    center_label(about, "Dumpling Go  ·  Apache-2.0", &jz_font_ui, 0xA2E9D4, 182, 322);
+    center_label(about, "挂件与手机协作的随身翻译器", &jz_font_ui, MUTED, 205, 326);
+    panel(about, 61, 231, 344, 43, 0x152827, 0x365952, 21);
+    center_label(about, "github.com/alvin-whn/dumpling-go", &jz_font_ui, 0xD1F5E9, 238, 336);
+    lv_obj_t *banner = lv_image_create(about);
+    lv_image_set_src(banner, &jz_publisher_banner);
+    lv_obj_set_pos(banner, 105, 284);
+    label(about, "出品", &jz_font_ui, INK, LV_TEXT_ALIGN_LEFT, 332, 291, 52);
+    center_label(about, "https://alvin-whn.top", &jz_font_ui, 0x9BCAFF, 324, 282);
     center_label(about, "Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved.",
-                 &jz_font_ui, MUTED, 321, 342);
-    button(about, "返回", SETTINGS_NAV + SETTINGS_LIST, 163, 395, 140, 48, CONTROL, INK);
+                 &jz_font_ui, MUTED, 350, 378);
+    back_capsule(about, SETTINGS_NAV + SETTINGS_LIST);
+
+    lv_obj_t *dedication = settings_screen(SETTINGS_DEDICATION);
+    panel(dedication, 7, 7, 452, 452, 0x151313, 0x2A2320, 226);
+    lv_obj_t *scene = lv_image_create(dedication);
+    lv_image_set_src(scene, &jz_dedication_scene);
+    lv_obj_set_pos(scene, 70, 29);
+    center_label(dedication, "给孙砺远", &jz_font_heading, 0xF9EAD2, 175, 244);
+    center_label(dedication, "愿你精通外语，走遍世界，\n去看书本之外的风景。", &jz_font_ui, 0xEFD9C5, 235, 335);
+    center_label(dedication, "等你回来，慢慢讲给爸爸听。", &jz_font_body, 0xFFCC95, 306, 346);
+    center_label(dedication, "饺子游  ·  免费开源", &jz_font_ui, 0xD9AC90, 348, 300);
+    button(dedication, "返回", SETTINGS_NAV + SETTINGS_ABOUT, 168, 403, 130, 44, 0xF8D9BD, 0x513026);
 }
 
 static void show_settings(settings_page_t page)
 {
     ui.armed_button = NULL;
     ui.settings.editing = false;
+    ui.settings.about_taps = 0;
     wait_for_touch_release();
     ui.settings.page = page;
-    set_visible(ui.settings.list, page == SETTINGS_LIST);
+    for (unsigned i = 0; i < SETTINGS_COUNT; ++i) {
+        set_visible(ui.settings.views[i], page == (settings_page_t)i);
+    }
     set_visible(ui.settings.tuner, tuner_is_open());
-    set_visible(ui.settings.about, page == SETTINGS_ABOUT);
-    set_visible(ui.connection, !tuner_is_open());
+    set_visible(ui.settings.timeout_opener.object, page == SETTINGS_BRIGHTNESS);
     if (tuner_is_open()) {
         const tuner_config_t *config = current_tuner();
-        lv_arc_set_range(ui.settings.arc, 0, config->maximum / config->step);
+        lv_arc_set_range(ui.settings.arc, 0, (config->maximum - config->minimum) / config->step);
+        lv_obj_set_style_arc_color(ui.settings.arc, lv_color_hex(config->accent), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(ui.settings.arc, lv_color_hex(config->accent), LV_PART_KNOB);
         set_text(ui.settings.tuner_title, config->title);
         set_text(ui.settings.tuner_unit, config->unit + (config->unit[0] == ' '));
-        char maximum[4];
-        snprintf(maximum, sizeof(maximum), "%u", (unsigned)config->maximum);
-        set_text(ui.settings.tuner_max, maximum);
+        set_text_color(ui.settings.tuner_unit, config->accent);
+        char edge[10];
+        snprintf(edge, sizeof(edge), "%u%s", (unsigned)config->minimum, config->unit);
+        set_text(ui.settings.tuner_min, edge);
+        snprintf(edge, sizeof(edge), "%u%s", (unsigned)config->maximum, config->unit);
+        set_text(ui.settings.tuner_max, edge);
         show_tuner_position(saved_tuner_position());
     }
 }
@@ -684,6 +1009,7 @@ static void build_settings(void)
     memset(&ui.settings, 0, sizeof(ui.settings));
     build_settings_list();
     build_settings_tuner();
+    build_more_settings();
     build_settings_about();
     show_settings(SETTINGS_LIST);
 }
@@ -694,10 +1020,12 @@ static void build_page(jz_ui_page_t page)
     ui.settings.editing = false;
     lv_obj_clean(ui.page_root);
     add_frame(ui.page_root);
-    ui.connection = center_label(ui.page_root, "", &jz_font_ui, MUTED, 29, 230);
+    ui.connection = NULL;
+    memset(&ui.hud, 0, sizeof(ui.hud));
 
     switch (page) {
     case JZ_UI_PAGE_CHAT:
+        ui.connection = center_label(ui.page_root, "", &jz_font_ui, MUTED, 29, 230);
         build_chat();
         break;
     case JZ_UI_PAGE_SETTINGS:
@@ -715,6 +1043,38 @@ static void render_connection(const jz_ui_state_t *state)
 {
     char status[64];
     const char *link = state->connected ? "已连接" : "未连接";
+    if (ui.hud.link.object) {
+        set_text(ui.hud.link.label, link);
+        lv_obj_set_style_bg_color(ui.hud.link.object, lv_color_hex(state->connected ? 0x214052 : HUD_FILL), 0);
+        const int8_t percent = state->battery_percent >= 0 && state->battery_percent <= 100
+                                   ? state->battery_percent : -1;
+        if (percent != ui.hud.percent || state->charging != ui.hud.charging) {
+            if (percent >= 0) snprintf(status, sizeof(status), "%d%%", percent);
+            else snprintf(status, sizeof(status), "--");
+            set_text(ui.hud.battery_text, status);
+            lv_obj_set_x(ui.hud.battery_text, state->charging ? 8 : 0);
+            set_visible(ui.hud.lightning, state->charging);
+            const int width = percent < 0 ? 0 : 90 * percent / 100;
+            lv_obj_set_width(ui.hud.battery_fill, LV_MAX(1, width));
+            set_visible(ui.hud.battery_fill, width > 0);
+            set_visible(ui.hud.flow, state->charging && width > 0);
+            lv_anim_delete(ui.hud.flow, charge_light_position);
+            if (state->charging && width > 0) {
+                lv_anim_t flow;
+                lv_anim_init(&flow);
+                lv_anim_set_var(&flow, ui.hud.flow);
+                lv_anim_set_exec_cb(&flow, charge_light_position);
+                lv_anim_set_values(&flow, -12, width);
+                lv_anim_set_duration(&flow, 2100);
+                lv_anim_set_repeat_count(&flow, LV_ANIM_REPEAT_INFINITE);
+                lv_anim_set_repeat_delay(&flow, 650);
+                lv_anim_start(&flow);
+            }
+            ui.hud.percent = percent;
+            ui.hud.charging = state->charging;
+        }
+        return;
+    }
     if (state->battery_percent >= 0 && state->battery_percent <= 100) {
         snprintf(status, sizeof(status), "%s  ·  %d%%", link, state->battery_percent);
     } else {
@@ -961,6 +1321,120 @@ static void sync_pairing(const jz_ui_state_t *state)
     set_enabled(ui.pairing.accept, valid);
 }
 
+static void show_clock(lv_obj_t *clock, const jz_ui_state_t *state)
+{
+    char time[8];
+    if (state->clock_valid) {
+        snprintf(time, sizeof(time), "%02u:%02u", (unsigned)state->clock_hour % 24, (unsigned)state->clock_minute % 60);
+        set_text(clock, time);
+    } else {
+        set_text(clock, "--:--");
+    }
+}
+
+static void render_home(const jz_ui_state_t *state, jz_ui_lang_t language)
+{
+    set_text(ui.home.foreign.label, languages[language].name);
+    lv_obj_set_y(ui.home.chinese, state->foreign_first ? 262 : 156);
+    lv_obj_set_y(ui.home.foreign.object, state->foreign_first ? 156 : 262);
+    lv_obj_set_style_bg_color(ui.home.chinese, lv_color_hex(state->foreign_first ? GRAPHITE : 0x37443C), 0);
+    lv_obj_set_style_bg_color(ui.home.foreign.object, lv_color_hex(state->foreign_first ? 0x37443C : GRAPHITE), 0);
+    lv_obj_set_style_border_color(ui.home.chinese, lv_color_hex(state->foreign_first ? HOME_EDGE : 0x829289), 0);
+    lv_obj_set_style_border_color(ui.home.foreign.object, lv_color_hex(state->foreign_first ? 0x829289 : HOME_EDGE), 0);
+    for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
+        const bool selected = i == (unsigned)language;
+        lv_obj_set_style_bg_color(ui.home.choices[i].object, lv_color_hex(selected ? 0x344A3E : GRAPHITE), 0);
+        lv_obj_set_style_border_color(ui.home.choices[i].object, lv_color_hex(selected ? 0x889E90 : HOME_EDGE), 0);
+    }
+    show_clock(ui.home.clock, state);
+    if (state->status) render_preview(ui.status, state->status, "");
+    else set_text(ui.status, "");
+}
+
+static void render_settings(const jz_ui_state_t *state, bool idle, bool recording)
+{
+    const bool playback = state->phase == JZ_UI_PHASE_PLAYING;
+    ui.settings.volume = LV_MIN(state->volume_percent, 100);
+    ui.settings.mic_gain = (uint8_t)(LV_MIN((state->mic_gain_db + 1) / 3, 10) * 3);
+    ui.settings.brightness = LV_CLAMP(10, state->brightness_percent, 100);
+    ui.settings.enabled = idle && !state->pairing_pending;
+    if (!ui.settings.enabled && ui.settings.editing) {
+        ui.settings.editing = false;
+        wait_for_touch_release();
+    }
+    set_enabled(ui.settings.touch, ui.settings.enabled);
+    set_enabled(ui.settings.timeout_opener.object, ui.settings.enabled);
+    if (tuner_is_open() && !ui.settings.editing) show_tuner_position(saved_tuner_position());
+
+    const unsigned timeout = state->screen_timeout_seconds ? state->screen_timeout_seconds : 30;
+    char text[72];
+    if (timeout < 60) snprintf(text, sizeof(text), "熄屏延时  %u 秒", timeout);
+    else snprintf(text, sizeof(text), "熄屏延时  %u 分钟", timeout / 60);
+    set_text(ui.settings.timeout_opener.label, text);
+    for (unsigned i = 0; i < sizeof(timeout_choices); ++i) {
+        const bool selected = timeout_choices[i] == timeout;
+        lv_obj_set_style_bg_color(ui.settings.timeout_options[i].object, lv_color_hex(selected ? 0xF4CD79 : 0x29211A), 0);
+        set_text_color(ui.settings.timeout_options[i].object, selected ? 0x33240E : INK);
+    }
+
+    set_visible(ui.settings.record.object, !recording && !playback);
+    set_visible(ui.settings.stop_record.object, recording || playback);
+    set_text(ui.settings.stop_record.label, recording ? "结束录音" : "停止回放");
+    if (recording && state->record_seconds_left) {
+        snprintf(text, sizeof(text), "正在录音 · %u 秒", (unsigned)state->record_seconds_left);
+        set_text(ui.settings.record_detail, text);
+    } else if (recording || playback) {
+        set_text(ui.settings.record_detail, recording ? "正在录音" : "正在回放");
+    } else if (ui.settings.page == SETTINGS_RECORD && state->status &&
+               (strstr(state->status, "录音") || strstr(state->status, "回放"))) {
+        render_preview(ui.settings.record_detail, state->status, "");
+    } else {
+        set_text(ui.settings.record_detail, "录制 4 秒后自动回放");
+    }
+    set_visible(ui.settings.tone.object, !playback);
+    set_visible(ui.settings.stop_tone.object, playback);
+    snprintf(text, sizeof(text), "%s当前音量 %u%%", playback ? "正在播放 · " : "", (unsigned)ui.settings.volume);
+    set_text(ui.settings.tone_detail, text);
+    set_enabled(ui.settings.record.object, idle);
+    set_enabled(ui.settings.tone.object, idle);
+
+    show_clock(ui.settings.clock_value, state);
+    static const char *const weekdays[] = {"日", "一", "二", "三", "四", "五", "六"};
+    if (state->clock_valid && state->clock_weekday < sizeof(weekdays) / sizeof(weekdays[0])) {
+        snprintf(text, sizeof(text), "%u 月 %u 日  星期%s", (unsigned)state->clock_month,
+                 (unsigned)state->clock_day, weekdays[state->clock_weekday]);
+        set_text(ui.settings.clock_date, text);
+    } else {
+        set_text(ui.settings.clock_date, "");
+    }
+    if (!state->connected) set_text(ui.settings.clock_status, "请先连接手机");
+    else render_preview(ui.settings.clock_status, state->clock_status, "手机已连接");
+    set_enabled(ui.settings.sync.object, state->connected && idle);
+}
+
+static void wake_released(lv_event_t *event)
+{
+    (void)event;
+    if (ui.screen_off) notify_activity();
+}
+
+static void sync_screen_power(const jz_ui_state_t *state)
+{
+    ui.screen_off = state->screen_off && !state->pairing_pending && !ui.splash;
+    if (ui.screen_off && !ui.wake_shield) {
+        ui.wake_shield = lv_obj_create(ui.app_screen);
+        if (!ui.wake_shield) return;
+        style_screen(ui.wake_shield);
+        lv_obj_set_size(ui.wake_shield, LV_PCT(100), LV_PCT(100));
+        lv_obj_add_flag(ui.wake_shield, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+        lv_obj_add_event_cb(ui.wake_shield, wake_released, LV_EVENT_RELEASED, NULL);
+    }
+    if (ui.wake_shield) {
+        set_visible(ui.wake_shield, ui.screen_off);
+        if (ui.screen_off) lv_obj_move_foreground(ui.wake_shield);
+    }
+}
+
 void jz_ui_set_state(const jz_ui_state_t *state)
 {
     if (state == NULL || ui.page_root == NULL) {
@@ -1007,51 +1481,16 @@ void jz_ui_set_state(const jz_ui_state_t *state)
         set_enabled(ui.replay.object, idle && state->can_replay);
         break;
     }
-    case JZ_UI_PAGE_SETTINGS: {
-        render_preview(ui.status, state->status, "可离线使用");
-        set_text_color(ui.status, status_color(state->phase));
-        set_visible(ui.mic_test.object, !recording);
-        set_visible(ui.stop.object, recording);
-        set_enabled(ui.mic_test.object, idle);
-        set_enabled(ui.tone_test.object, idle);
-        ui.settings.volume = LV_MIN(state->volume_percent, 100);
-        ui.settings.mic_gain = (uint8_t)(LV_MIN((state->mic_gain_db + 1) / 3, 10) * 3);
-        char value[12];
-        snprintf(value, sizeof(value), "%u%%  >", (unsigned)ui.settings.volume);
-        set_text(ui.settings.volume_value, value);
-        snprintf(value, sizeof(value), "%u dB  >", (unsigned)ui.settings.mic_gain);
-        set_text(ui.settings.mic_gain_value, value);
-
-        ui.settings.enabled = idle && !state->pairing_pending;
-        if (!ui.settings.enabled && ui.settings.editing) {
-            ui.settings.editing = false;
-            wait_for_touch_release();
-        }
-        set_enabled(ui.settings.volume_entry.object, ui.settings.enabled);
-        set_enabled(ui.settings.mic_gain_entry.object, ui.settings.enabled);
-        set_enabled(ui.settings.arc, ui.settings.enabled);
-        set_enabled(ui.settings.touch, ui.settings.enabled);
-        if (tuner_is_open() && !ui.settings.editing) {
-            show_tuner_position(saved_tuner_position());
-        }
+    case JZ_UI_PAGE_SETTINGS:
+        render_settings(state, idle, recording);
         break;
-    }
     default:
-        if (page_changed || ui.language != language) {
-            for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
-                const bool selected = i == (unsigned)language;
-                lv_obj_t *mode = ui.mode[i].object;
-                lv_obj_set_style_bg_color(mode, lv_color_hex(selected ? JADE_SURFACE : SURFACE), 0);
-                lv_obj_set_style_border_color(mode, lv_color_hex(selected ? JADE : LINE), 0);
-                set_text_color(mode, selected ? JADE_TEXT : INK);
-                set_text_color(ui.mode_code[i], selected ? JADE_TEXT : MUTED);
-                set_visible(ui.mode_mark[i], selected);
-            }
-        }
+        render_home(state, language);
         break;
     }
     ui.language = language;
     sync_pairing(state);
+    sync_screen_power(state);
 }
 
 static void stop_splash_timer(void)
@@ -1065,17 +1504,17 @@ static void stop_splash_timer(void)
 static void finish_boot(void)
 {
     stop_splash_timer();
+    if (!ui.splash) {
+        return;
+    }
     wait_for_touch_release();
     lv_obj_t *splash = ui.splash;
     ui.splash = NULL;
-    set_visible(ui.page_root, true);
+    memset(&ui.boot, 0, sizeof(ui.boot));
+    if (ui.page == JZ_UI_PAGE_HOME && ui.home.mark) {
+        set_visible(ui.home.mark, true);
+    }
     lv_obj_delete(splash);
-}
-
-static void boot_timer_finished(lv_timer_t *timer)
-{
-    (void)timer;
-    finish_boot();
 }
 
 static void boot_skipped(lv_event_t *event)
@@ -1091,63 +1530,90 @@ static void app_screen_deleted(lv_event_t *event)
     memset(&ui, 0, sizeof(ui));
 }
 
-static void scale_boot_mark(void *object, int32_t scale)
+static int32_t boot_fraction(uint32_t elapsed, uint32_t start, uint32_t finish)
 {
-    lv_image_set_scale(object, (uint32_t)scale);
+    if (elapsed <= start) {
+        return 0;
+    }
+    return elapsed >= finish ? 1024 : (int32_t)((elapsed - start) * 1024 / (finish - start));
 }
 
-static void swing_boot_mark(void *object, int32_t progress)
+static int32_t boot_interpolate(int32_t from, int32_t to, int32_t fraction)
 {
-    static const int32_t angles[] = { -80, 40, -20, 0 };
-    const int32_t segment = LV_MIN(progress / 100, 2);
-    const int32_t elapsed = progress - segment * 100;
-    const int32_t eased = elapsed * elapsed * (300 - 2 * elapsed) / 10000;
-    const int32_t angle = angles[segment] + (angles[segment + 1] - angles[segment]) * eased / 100;
-    lv_image_set_rotation(object, angle);
+    return from + (to - from) * fraction / 1024;
 }
 
-static void show_boot_mark(lv_timer_t *timer)
+static void render_boot(uint32_t elapsed)
 {
-    lv_obj_clean(ui.splash);
-    add_frame(ui.splash);
-    lv_obj_t *mark = add_mark(ui.splash, 105, MARK_SIZE);
-    lv_image_set_pivot(mark, MARK_SIZE / 2, 32);
-    lv_anim_t animation;
-    lv_anim_init(&animation);
-    lv_anim_set_var(&animation, mark);
-    lv_anim_set_exec_cb(&animation, scale_boot_mark);
-    lv_anim_set_values(&animation, LV_SCALE_NONE - 29, LV_SCALE_NONE);
-    lv_anim_set_duration(&animation, 260);
-    lv_anim_set_path_cb(&animation, lv_anim_path_ease_out);
-    lv_anim_start(&animation);
-    lv_anim_set_exec_cb(&animation, swing_boot_mark);
-    lv_anim_set_values(&animation, 0, 300);
-    lv_anim_set_duration(&animation, 660);
-    lv_anim_set_path_cb(&animation, lv_anim_path_linear);
-    lv_anim_start(&animation);
-    lv_obj_fade_in(mark, 240, 0);
-    lv_obj_t *title = center_label(ui.splash, "饺子游", &jz_font_heading, INK, 289, 230);
-    lv_obj_fade_in(title, 200, 45);
-    lv_obj_t *subtitle = center_label(ui.splash, "Dumpling Go", &jz_font_ui, MUTED, 331, 240);
-    lv_obj_set_style_text_letter_space(subtitle, 1, 0);
-    lv_obj_fade_in(subtitle, 200, 95);
-    lv_timer_set_cb(timer, boot_timer_finished);
-    lv_timer_set_period(timer, MARK_DISPLAY_MS);
-    lv_timer_reset(timer);
+    const int32_t reveal = boot_fraction(elapsed, 0, 720);
+    const int32_t until_docked = 1024 - boot_fraction(elapsed, 1697, 2386);
+    const int32_t dock = 1024 - until_docked * until_docked * until_docked / (1024 * 1024);
+    const int32_t seal_size = boot_interpolate(boot_interpolate(158, BOOT_SEAL_SIZE, reveal), BOOT_DOCK_SIZE, dock);
+    const int32_t center_y = boot_interpolate(BOOT_CENTER_Y, BOOT_DOCK_Y, dock);
+    lv_obj_set_y(ui.boot.mark, center_y - MARK_SIZE / 2);
+    lv_image_set_scale(ui.boot.mark, (uint32_t)(seal_size * LV_SCALE_NONE / MARK_SIZE));
+    lv_obj_set_style_image_opa(ui.boot.mark, (lv_opa_t)boot_interpolate(0, LV_OPA_COVER,
+                                                                      boot_fraction(elapsed, 0, 465)), 0);
+    lv_obj_set_style_bg_opa(ui.boot.veil, (lv_opa_t)boot_interpolate(LV_OPA_COVER, 0,
+                                                                    boot_fraction(elapsed, 1624, 2312)), 0);
+
+    const int32_t trace_opacity = boot_interpolate(0, 225, boot_fraction(elapsed, 170, 394)) -
+                                  boot_interpolate(0, 225, boot_fraction(elapsed, 990, 1550));
+    set_visible(ui.boot.trace, trace_opacity > 0);
+    lv_arc_set_end_angle(ui.boot.trace, boot_interpolate(0, 360, boot_fraction(elapsed, 170, 985)));
+    lv_obj_set_style_arc_opa(ui.boot.trace, (lv_opa_t)trace_opacity, LV_PART_INDICATOR);
+
+    const int32_t type_in = boot_fraction(elapsed, 664, 1082);
+    const int32_t type_opacity = boot_interpolate(0, LV_OPA_COVER, type_in) -
+                                 boot_interpolate(0, LV_OPA_COVER, boot_fraction(elapsed, 1624, 1943));
+    lv_obj_set_y(ui.boot.title, boot_interpolate(300, 293, type_in));
+    lv_obj_set_y(ui.boot.subtitle, boot_interpolate(341, 334, type_in));
+    lv_obj_set_style_text_opa(ui.boot.title, (lv_opa_t)type_opacity, 0);
+    lv_obj_set_style_text_opa(ui.boot.subtitle, (lv_opa_t)type_opacity, 0);
 }
 
-static void show_producer(void)
+static void animate_boot(lv_timer_t *timer)
 {
-    add_frame(ui.splash);
-    lv_obj_t *emblem = lv_image_create(ui.splash);
-    lv_image_set_src(emblem, &jz_producer_image);
-    lv_obj_align(emblem, LV_ALIGN_TOP_MID, 0, 120);
-    lv_obj_fade_in(emblem, 230, 0);
-    lv_obj_t *producer = center_label(ui.splash, "ALVIN EDGE CLOUD", &jz_font_heading, INK, 216, 366);
-    lv_obj_set_style_text_letter_space(producer, 2, 0);
-    lv_obj_fade_in(producer, 230, 0);
-    lv_obj_t *credit = center_label(ui.splash, "出品", &jz_font_ui, MUTED, 266, 188);
-    lv_obj_fade_in(credit, 200, 60);
+    (void)timer;
+    const uint32_t elapsed = lv_tick_elaps(ui.boot.started);
+    if (elapsed >= BOOT_DISPLAY_MS) {
+        finish_boot();
+    } else {
+        render_boot(elapsed);
+    }
+}
+
+static void build_boot(void)
+{
+    if (ui.page == JZ_UI_PAGE_HOME && ui.home.mark) {
+        set_visible(ui.home.mark, false);
+    }
+    lv_obj_set_style_bg_opa(ui.splash, LV_OPA_TRANSP, 0);
+    ui.boot.veil = panel(ui.splash, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE, 0x14231C, 0x14231C, 0);
+    lv_obj_set_style_border_width(ui.boot.veil, 0, 0);
+    lv_obj_set_style_bg_grad_color(ui.boot.veil, lv_color_hex(0x080A0D), 0);
+    lv_obj_set_style_bg_grad_dir(ui.boot.veil, LV_GRAD_DIR_VER, 0);
+
+    const int32_t trace_size = 172;
+    ui.boot.trace = lv_arc_create(ui.splash);
+    lv_obj_remove_style_all(ui.boot.trace);
+    lv_obj_remove_flag(ui.boot.trace, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    place(ui.boot.trace, (DISPLAY_SIZE - trace_size) / 2, BOOT_CENTER_Y - trace_size / 2, trace_size, trace_size);
+    lv_arc_set_bg_angles(ui.boot.trace, 0, 360);
+    lv_arc_set_angles(ui.boot.trace, 0, 0);
+    lv_arc_set_rotation(ui.boot.trace, 233);
+    lv_obj_set_style_arc_color(ui.boot.trace, lv_color_hex(0xD9C58D), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(ui.boot.trace, 2, LV_PART_INDICATOR);
+
+    ui.boot.mark = lv_image_create(ui.splash);
+    lv_image_set_src(ui.boot.mark, &jz_boot_mark_image);
+    lv_obj_set_x(ui.boot.mark, (DISPLAY_SIZE - MARK_SIZE) / 2);
+
+    ui.boot.title = center_label(ui.splash, "饺子游", &jz_font_heading, 0xF6EDDA, 293, 230);
+    ui.boot.subtitle = center_label(ui.splash, "Dumpling Go", &jz_font_ui, 0xB2C6B9, 334, 240);
+    lv_obj_set_style_text_letter_space(ui.boot.subtitle, 2, 0);
+    ui.boot.started = lv_tick_get();
+    render_boot(0);
 }
 
 bool jz_ui_init(jz_ui_event_cb_t cb, void *ctx)
@@ -1187,9 +1653,8 @@ bool jz_ui_init(jz_ui_event_cb_t cb, void *ctx)
         lv_obj_set_size(ui.splash, LV_PCT(100), LV_PCT(100));
         lv_obj_add_flag(ui.splash, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(ui.splash, boot_skipped, LV_EVENT_SHORT_CLICKED, NULL);
-        set_visible(ui.page_root, false);
-        show_producer();
-        ui.splash_timer = lv_timer_create(show_boot_mark, PRODUCER_DISPLAY_MS, NULL);
+        build_boot();
+        ui.splash_timer = lv_timer_create(animate_boot, BOOT_FRAME_MS, NULL);
         if (!ui.splash_timer) {
             finish_boot();
         }

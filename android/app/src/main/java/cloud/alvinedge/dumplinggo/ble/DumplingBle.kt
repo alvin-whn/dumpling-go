@@ -22,6 +22,7 @@ import android.os.ParcelUuid
 import android.os.SystemClock
 import java.io.Closeable
 import java.util.ArrayDeque
+import java.util.TimeZone
 import java.util.UUID
 
 enum class BleState { DISCONNECTED, SCANNING, CONNECTING, PAIRING, READY, ERROR }
@@ -45,7 +46,9 @@ class DumplingBle(
 ) : Closeable {
     private enum class Stage { DOWN, CONNECT, MTU, SERVICES, INFO, CONTROL_CCCD, AUDIO_CCCD, HELLO, READY }
 
-    private data class Outgoing(val uuid: UUID, val value: ByteArray, val serial: Long = 0)
+    private data class Outgoing(val uuid: UUID, val value: ByteArray, val serial: Long = 0) {
+        val isClockSync: Boolean get() = uuid == Wire.control && Wire.u8(value, 0) == Wire.CLOCK_SYNC
+    }
 
     private class ActiveTurn(val turn: BleTurn) {
         val capture = CaptureAssembler(turn.id)
@@ -78,6 +81,7 @@ class DumplingBle(
     private var mtu = 23
     private var deviceCap = Wire.MAX_VALUE
     private var automaticDirection = false
+    private var phoneClock = false
     private var capacity = 20
     private var disposed = false
 
@@ -93,7 +97,7 @@ class DumplingBle(
     }
     private val helloRetry = Runnable {
         if (stage == Stage.HELLO && activeWrite == null && writes.isEmpty()) {
-            writes.add(Outgoing(Wire.control, Wire.hello(automaticDirection)))
+            writes.add(Outgoing(Wire.control, Wire.hello(automaticDirection, phoneClock)))
             pumpWrites()
         }
     }
@@ -280,6 +284,7 @@ class DumplingBle(
         mtu = 23
         deviceCap = Wire.MAX_VALUE
         automaticDirection = false
+        phoneClock = false
         capacity = 20
         turn?.let { finishTurn(it, reason) }
         if (previous != null) {
@@ -408,6 +413,7 @@ class DumplingBle(
         }
         deviceCap = info.capacity
         automaticDirection = enableAutomaticDirection && info.automaticDirection
+        phoneClock = info.clockSync
         listener.onState(BleState.PAIRING, "請確認手機與掛件上的六位數字相同")
         subscribe(Stage.CONTROL_CCCD)
     }
@@ -437,6 +443,15 @@ class DumplingBle(
         writes.add(Outgoing(Wire.control, value, serial))
     }
 
+    private fun queueClockSync() {
+        if (!phoneClock || activeWrite?.isClockSync == true || writes.any { it.isClockSync }) return
+        val milliseconds = System.currentTimeMillis()
+        val offset = TimeZone.getDefault().getOffset(milliseconds) / 60_000
+        val value = Wire.clockSync(milliseconds / 1_000, offset) ?: return
+        queueControl(value, 0)
+        pumpWrites()
+    }
+
     private fun pumpWrites() {
         if (activeWrite != null) return
         val peer = gatt ?: return
@@ -458,7 +473,7 @@ class DumplingBle(
                 handler.removeCallbacks(retryWrite)
                 // Android can keep an authenticated write pending while the
                 // user finishes the system Numeric Comparison prompt.
-                handler.postDelayed(writeTimeout, if (next.serial == 0L) 50000 else 8000)
+                handler.postDelayed(writeTimeout, if (stage == Stage.HELLO) 50000 else 8000)
             } else if (result == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY) {
                 val now = SystemClock.uptimeMillis()
                 val since = writeBusySince ?: now.also { writeBusySince = it }
@@ -468,6 +483,11 @@ class DumplingBle(
                 }
                 handler.removeCallbacks(retryWrite)
                 handler.postDelayed(retryWrite, 30)
+            } else if (next.isClockSync) {
+                writes.removeFirst()
+                writeBusySince = null
+                handler.removeCallbacks(retryWrite)
+                pumpWrites()
             } else fail("掛件無法接收資料（$result）")
         } catch (_: SecurityException) {
             fail("請授予附近裝置權限")
@@ -553,6 +573,10 @@ class DumplingBle(
             return
         }
         if (stage != Stage.READY) return
+        if (opcode == Wire.CLOCK_REQUEST) {
+            if (value.size == 1) queueClockSync()
+            return
+        }
         if (opcode == Wire.BEGIN) {
             val next = Wire.begin(value, ++serial, automaticDirection) ?: return
             if (turn?.turn?.id == next.id) return

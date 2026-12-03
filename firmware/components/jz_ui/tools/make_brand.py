@@ -51,10 +51,21 @@ def render_app_icon(size=1024):
     return image
 
 
-def save_rgb565(image, destination):
+def rgb565_pixels(image):
     pixels = bytearray()
     for red, green, blue in image.get_flattened_data():
         pixels.extend(pack("<H", ((red >> 3) << 11) | ((green >> 2) << 5) | (blue >> 3)))
+    return pixels
+
+
+def save_rgb565(image, destination):
+    destination.write_bytes(rgb565_pixels(image))
+
+
+def save_boot_mark(image, destination):
+    pixels = rgb565_pixels(image.convert("RGB"))
+    # LVGL RGB565A8 stores the alpha plane after the complete RGB565 plane.
+    pixels.extend(image.getchannel("A").tobytes())
     destination.write_bytes(pixels)
 
 
@@ -65,6 +76,7 @@ def main():
 
     render_seal().save(BRAND / "jiaoziyou-mark.png", optimize=True)
     save_rgb565(render_panel_mark(), UI_ASSETS / "jz_mark.rgb565")
+    save_boot_mark(render_seal(PANEL_SIZE), UI_ASSETS / "jz_boot_mark.rgb565a8")
     if not options.skip_ios:
         APP_ICON.parent.mkdir(parents=True, exist_ok=True)
         APP_MARK.parent.mkdir(parents=True, exist_ok=True)

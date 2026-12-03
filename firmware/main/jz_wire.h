@@ -13,6 +13,7 @@ enum {
 
 enum {
     JZ_HELLO_AUTOMATIC_SOURCE = 0x01,
+    JZ_HELLO_PHONE_CLOCK = 0x02,
     JZ_SOURCE_MANDARIN = 0,
     JZ_SOURCE_TARGET = 1,
     JZ_SOURCE_AUTOMATIC = 2,
@@ -26,6 +27,7 @@ enum {
     JZ_CMD_PLAY_BEGIN = 0x12,
     JZ_CMD_CANCEL = 0x13,
     JZ_CMD_TEXT_ONLY = 0x14,
+    JZ_CMD_CLOCK_SET = 0x15,
     JZ_NOTIFY_HELLO = 0x81,
     JZ_NOTIFY_BEGIN = 0x82,
     JZ_NOTIFY_CAPTURE_END = 0x83,
@@ -33,6 +35,7 @@ enum {
     JZ_NOTIFY_PLAY_CREDIT = 0x85,
     JZ_NOTIFY_DONE = 0x86,
     JZ_NOTIFY_HELLO_REJECT = 0x87,
+    JZ_NOTIFY_CLOCK_REQUEST = 0x88,
 };
 
 enum {
@@ -52,4 +55,9 @@ static inline void jz_wire_put_u16(uint8_t *bytes, uint16_t value)
 {
     bytes[0] = (uint8_t)value;
     bytes[1] = (uint8_t)(value >> 8);
+}
+
+static inline uint32_t jz_wire_u32(const uint8_t *bytes)
+{
+    return (uint32_t)jz_wire_u16(bytes) | ((uint32_t)jz_wire_u16(bytes + 2) << 16);
 }

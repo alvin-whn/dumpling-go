@@ -63,6 +63,7 @@ struct BLEDeviceInfo: Equatable, Sendable {
 
     var requiresEncryption: Bool { capabilities & 0x0001 != 0 }
     var supportsAutomaticSource: Bool { capabilities & 0x0002 != 0 }
+    var supportsClockSync: Bool { capabilities & 0x0200 != 0 }
 }
 
 enum BLEWireError: LocalizedError, Equatable {
@@ -112,6 +113,7 @@ enum BLEWire {
         case playbackCredit(id: UInt16, limit: Int)
         case cancelled(id: UInt16, reason: UInt8)
         case done(id: UInt16)
+        case clockRequest
     }
 
     static func deviceInfo(_ data: Data) throws -> BLEDeviceInfo {
@@ -164,6 +166,9 @@ enum BLEWire {
         case 0x86:
             guard bytes.count == 3, word(bytes, 1) != 0 else { throw BLEWireError.invalidControl }
             return .done(id: word(bytes, 1))
+        case 0x88:
+            guard bytes.count == 1 else { throw BLEWireError.invalidControl }
+            return .clockRequest
         default:
             throw BLEWireError.invalidControl
         }
@@ -179,8 +184,9 @@ enum BLEWire {
 
     static let hello = Data([0x01, version])
 
-    static func helloRequest(automaticSource: Bool) -> Data {
-        automaticSource ? Data([0x01, version, 0x01]) : hello
+    static func helloRequest(automaticSource: Bool, clockSync: Bool = false) -> Data {
+        let options: UInt8 = (automaticSource ? 0x01 : 0) | (clockSync ? 0x02 : 0)
+        return options == 0 ? hello : Data([0x01, version, options])
     }
 
     static func uploadCredit(_ turn: UInt16) -> Data { command(0x02, turn, maximumRecordingFrames) }
@@ -191,6 +197,15 @@ enum BLEWire {
     }
     static func cancel(_ turn: UInt16) -> Data { command(0x13, turn) }
     static func textOnly(_ turn: UInt16) -> Data { command(0x14, turn) }
+    static func clockSync(unixSeconds: UInt32, offsetMinutes: Int16) -> Data? {
+        guard (1_577_836_800..<4_102_444_800).contains(unixSeconds),
+              (-720...840).contains(offsetMinutes) else { return nil }
+        var bytes: [UInt8] = [0x15]
+        bytes += littleEndian(UInt16(truncatingIfNeeded: unixSeconds))
+        bytes += littleEndian(UInt16(unixSeconds >> 16))
+        bytes += littleEndian(UInt16(bitPattern: offsetMinutes))
+        return Data(bytes)
+    }
 
     private static func command(_ opcode: UInt8, _ turn: UInt16, _ value: Int? = nil) -> Data {
         var bytes = [opcode] + littleEndian(turn)

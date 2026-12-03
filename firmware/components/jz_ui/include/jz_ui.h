@@ -28,6 +28,13 @@ typedef enum {
     JZ_UI_EVT_VOLUME_CHANGED,
     JZ_UI_EVT_MIC_GAIN_CHANGED,
     JZ_UI_EVT_ACTIVITY,
+    JZ_UI_EVT_HOME_SWAP,
+    JZ_UI_EVT_TRANSLATE,
+    JZ_UI_EVT_BRIGHTNESS_CHANGED,
+    JZ_UI_EVT_TIMEOUT_CHANGED,
+    JZ_UI_EVT_LINK_RETRY,
+    JZ_UI_EVT_SYNC_CLOCK,
+    JZ_UI_EVT_CANCEL_TEST,
 } jz_ui_event_t;
 
 typedef enum {
@@ -55,6 +62,9 @@ typedef struct {
     jz_ui_lang_t language;
     jz_ui_phase_t phase;
     bool connected;
+    bool charging;
+    bool foreign_first;
+    bool screen_off;
     bool supports_automatic_source;
     bool automatic_source;
     int8_t battery_percent; /**< -1 when unavailable */
@@ -67,9 +77,19 @@ typedef struct {
     uint32_t pairing_token; /**< Opaque identifier supplied by the caller for this request. */
     uint8_t volume_percent; /**< Speaker volume from 0 (muted) to 100. */
     uint8_t mic_gain_db; /**< Microphone gain from 0 to 30 dB in 3 dB steps. */
+    uint8_t brightness_percent; /**< Active brightness, 10 to 100. */
+    uint8_t screen_timeout_seconds; /**< 15, 30, 60 or 120. */
+    uint8_t record_seconds_left; /**< Local recording countdown, zero otherwise. */
+    bool clock_valid;
+    uint8_t clock_hour;
+    uint8_t clock_minute;
+    uint8_t clock_month;
+    uint8_t clock_day;
+    uint8_t clock_weekday; /**< 0 is Sunday. */
+    const char *clock_status;
 } jz_ui_state_t;
 
-/** Audio adjustments supply the selected percent or dB. Other events supply zero. */
+/** Adjustments supply the selected percent, dB or seconds. Other events supply zero. */
 typedef void (*jz_ui_event_cb_t)(jz_ui_event_t event, uint8_t value, void *ctx);
 
 /** Start the UI under the default display lock. False permits a retry. Repeated success updates the callback. */

@@ -26,6 +26,8 @@ static struct {
     unsigned playback_peak;
     unsigned playback_last_peak;
     unsigned battery_reads;
+    bool battery_charging;
+    uint8_t brightness;
     unsigned board_starts;
     unsigned ble_starts;
     unsigned ui_starts;
@@ -115,7 +117,12 @@ bool jz_board_display_lock(uint32_t timeout_ms)
     return true;
 }
 void jz_board_display_unlock(void) {}
-esp_err_t jz_board_display_set_brightness(uint8_t percent) { (void)percent; return ESP_OK; }
+esp_err_t jz_board_display_set_brightness(uint8_t percent)
+{
+    assert(percent <= 100);
+    stub.brightness = percent;
+    return ESP_OK;
+}
 esp_err_t jz_board_capture_start(void) { return ESP_OK; }
 
 esp_err_t jz_board_capture_read(int16_t *samples, size_t sample_count)
@@ -176,6 +183,8 @@ esp_err_t jz_board_playback_set_volume(uint8_t percent)
 esp_err_t jz_board_battery_read(jz_board_battery_t *battery)
 {
     ++stub.battery_reads;
+    battery->present = true;
+    battery->charging = stub.battery_charging;
     battery->percent = 65;
     return ESP_OK;
 }
@@ -230,6 +239,10 @@ static void reset_environment(void)
     host_mic_gain_saved = false;
     host_mic_gain_commits = 0;
     host_pending_mic_gain = UINT8_MAX;
+    host_saved_brightness = UINT8_MAX;
+    host_pending_brightness = UINT8_MAX;
+    host_saved_timeout = UINT8_MAX;
+    host_pending_timeout = UINT8_MAX;
     host_allocation_fails = false;
     host_allocation_calls = 0;
 }
@@ -252,7 +265,7 @@ static void reset(app_t *app)
     app->link = stub.link;
     app->ble_enabled = true;
     app->audio = audio;
-    app->dim_at = host_now_ms + DIM_AFTER_MS;
+    app->dim_at = host_now_ms + SCREEN_TIMEOUT_DEFAULT * 1000;
     init_queues(app);
 }
 
@@ -351,9 +364,17 @@ static void test_speaker_volume_and_diagnostics(void)
     stub.reference_hz = 800;
     stub.reference_peak = 1800;
     on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
+    render(&app);
+    assert(app.ui.record_seconds_left == 4);
     for (unsigned i = 0; i < DIAGNOSTIC_FRAMES; ++i) {
         capture_step(&app);
+        if (i == (JZ_BOARD_AUDIO_SAMPLE_RATE / JZ_AUDIO_FRAME_SAMPLES) - 1) {
+            render(&app);
+            assert(app.ui.record_seconds_left == 3);
+        }
     }
+    render(&app);
+    assert(app.ui.record_seconds_left == 0);
     assert(app.mode == APP_PLAY && app.diagnostic_mono_ac > 1000);
     assert(app.diagnostic_reference_frames[0] == DIAGNOSTIC_FRAMES && app.diagnostic_reference_frames[1] == 0);
     for (unsigned i = 0; i < REPLAY_CUE_FRAMES; ++i) {
@@ -370,6 +391,12 @@ static void test_speaker_volume_and_diagnostics(void)
     assert(app.diagnostic_gain > REPLAY_GAIN_UNIT && app.diagnostic_output_ac > 4000);
 
     stub.reference_hz = 0;
+    on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
+    capture_step(&app);
+    const unsigned playback_starts = stub.playback_starts;
+    on_touch(&app, JZ_UI_EVT_CANCEL_TEST, 0);
+    assert(app.mode == APP_IDLE && app.ui.page == JZ_UI_PAGE_SETTINGS &&
+           stub.playback_starts == playback_starts);
     on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
     capture_step(&app);
     finish_capture(&app);
@@ -485,6 +512,100 @@ static void test_handshake(void)
     assert(!app.peer_ready && app.control_pending == JZ_NOTIFY_HELLO);
     confirm(&app, 1, ESP_OK);
     assert(app.peer_ready && !app.hello_pending && app.control_deadline == 0);
+}
+
+static void test_display_settings(void)
+{
+    reset_environment();
+    app_t app = {0};
+    assert(initialize_app(&app));
+    assert(app.ui.brightness_percent == BRIGHTNESS_DEFAULT && stub.brightness == BRIGHTNESS_DEFAULT);
+    assert(app.ui.screen_timeout_seconds == SCREEN_TIMEOUT_DEFAULT);
+    on_touch(&app, JZ_UI_EVT_BRIGHTNESS_CHANGED, 48);
+    assert(host_saved_brightness == UINT8_MAX);
+    on_touch(&app, JZ_UI_EVT_OPEN_SETTINGS, 0);
+    on_touch(&app, JZ_UI_EVT_BRIGHTNESS_CHANGED, 48);
+    on_touch(&app, JZ_UI_EVT_BRIGHTNESS_CHANGED, 0);
+    on_touch(&app, JZ_UI_EVT_TIMEOUT_CHANGED, 15);
+    on_touch(&app, JZ_UI_EVT_TIMEOUT_CHANGED, 45);
+    assert(stub.brightness == 48 && app.ui.brightness_percent == 48 && host_saved_brightness == 48);
+    assert(app.ui.screen_timeout_seconds == 15 && host_saved_timeout == 15);
+
+    stub.battery_charging = true;
+    host_now_ms = app.dim_at - 1;
+    app_step(&app);
+    assert(!app.ui.screen_off && app.ui.charging);
+    ++host_now_ms;
+    app_step(&app);
+    assert(app.ui.screen_off && stub.brightness == 0);
+    on_touch(&app, JZ_UI_EVT_ACTIVITY, 0);
+    assert(!app.ui.screen_off && stub.brightness == 48);
+    free(app.audio);
+
+    app_t rebooted = {0};
+    assert(initialize_app(&rebooted));
+    assert(rebooted.ui.brightness_percent == 48 && stub.brightness == 48);
+    assert(rebooted.ui.screen_timeout_seconds == 15 && !rebooted.ui.clock_valid);
+    free(rebooted.audio);
+}
+
+static void test_dashboard_and_phone_clock(void)
+{
+    app_t app;
+    reset(&app);
+    on_touch(&app, JZ_UI_EVT_TRANSLATE, 0);
+    assert(app.ui.page == JZ_UI_PAGE_HOME && app.mode == APP_IDLE);
+    on_touch(&app, JZ_UI_EVT_HOME_SWAP, 0);
+    assert(app.ui.foreign_first);
+
+    receive_hello(&app, hello, sizeof(hello));
+    service_control(&app);
+    confirm(&app, 1, ESP_OK);
+    on_touch(&app, JZ_UI_EVT_LINK_RETRY, 0);
+    assert(app.peer_ready && !app.link_restarting);
+    on_touch(&app, JZ_UI_EVT_TRANSLATE, 0);
+    service_control(&app);
+    assert(app.ui.page == JZ_UI_PAGE_CHAT && app.mode == APP_RECORD);
+    assert(stub.control[0] == JZ_NOTIFY_BEGIN && stub.control[4] == JZ_SOURCE_TARGET);
+    confirm(&app, 1, ESP_OK);
+    cancel(&app, 0, "");
+    on_touch(&app, JZ_UI_EVT_BACK, 0);
+    on_touch(&app, JZ_UI_EVT_OPEN_SETTINGS, 0);
+    on_touch(&app, JZ_UI_EVT_SYNC_CLOCK, 0);
+    assert(!app.ui.clock_valid && app.control_count == 0);
+
+    const uint8_t extended[] = { JZ_CMD_HELLO, JZ_WIRE_VERSION,
+                                 JZ_HELLO_PHONE_CLOCK | JZ_HELLO_AUTOMATIC_SOURCE };
+    receive_hello(&app, extended, sizeof(extended));
+    service_control(&app);
+    confirm(&app, 1, ESP_OK);
+    assert(app.peer_phone_clock && app.peer_automatic_source);
+    // 2026-01-01 00:00 UTC with an offset of -60 minutes is Wednesday 23:00.
+    uint8_t packet[] = { JZ_CMD_CLOCK_SET, 0, 0, 0, 0, 0xc4, 0xff };
+    jz_wire_put_u16(packet + 1, (uint16_t)UINT32_C(1767225600));
+    jz_wire_put_u16(packet + 3, (uint16_t)(UINT32_C(1767225600) >> 16));
+    receive_control(&app, packet, sizeof(packet));
+    assert(!app.ui.clock_valid);
+    on_touch(&app, JZ_UI_EVT_SYNC_CLOCK, 0);
+    service_control(&app);
+    assert(stub.control[0] == JZ_NOTIFY_CLOCK_REQUEST && stub.control_length == 1);
+    confirm(&app, 1, ESP_OK);
+    receive_control(&app, packet, sizeof(packet) - 1);
+    assert(!app.ui.clock_valid);
+    receive_control(&app, packet, sizeof(packet));
+    assert(app.ui.clock_valid && app.ui.clock_hour == 23 && app.ui.clock_minute == 0);
+    assert(app.ui.clock_month == 12 && app.ui.clock_day == 31 && app.ui.clock_weekday == 3);
+    assert(app.clock_request_until == 0);
+    host_now_ms += 61000;
+    clock_update(&app, host_now_ms);
+    assert(app.ui.clock_minute == 1);
+    on_touch(&app, JZ_UI_EVT_SYNC_CLOCK, 0);
+    service_control(&app);
+    confirm(&app, 1, ESP_OK);
+    host_now_ms += CLOCK_REQUEST_TIMEOUT_MS;
+    app_step(&app);
+    assert(app.ui.clock_valid && app.clock_request_until == 0);
+    assert(strcmp(app.ui.clock_status, "校时超时，请重试") == 0);
 }
 
 static void test_automatic_source_negotiation(void)
@@ -1094,6 +1215,8 @@ static void test_mixed_operation_soak(void)
 int main(void)
 {
     test_handshake();
+    test_display_settings();
+    test_dashboard_and_phone_clock();
     test_automatic_source_negotiation();
     test_pairing_checks_displayed_challenge();
     test_pairing_timeout_and_redacted_health();

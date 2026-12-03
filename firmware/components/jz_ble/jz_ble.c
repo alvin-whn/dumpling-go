@@ -195,7 +195,7 @@ static int gatt_access(uint16_t conn_handle, uint16_t attr_handle,
     (void)arg;
     if (attr_handle == info_handle && context->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         /* Transport 1.0, packet cap, authenticated link and automatic source support. */
-        static const uint8_t info[] = {'J', 'Z', 1, 0, JZ_BLE_MAX_VALUE_LEN, 0, 3, 0};
+        static const uint8_t info[] = {'J', 'Z', 1, 0, JZ_BLE_MAX_VALUE_LEN, 0, 3, 0x02};
         return os_mbuf_append(context->om, info, sizeof(info)) == 0
                    ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }

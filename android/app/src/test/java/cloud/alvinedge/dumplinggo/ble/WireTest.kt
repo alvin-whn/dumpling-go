@@ -38,6 +38,17 @@ class WireTest {
         assertFalse(Wire.begin(bytes(0x82, 1, 0, 2, 0), 8, automatic = true)!!.isAutomatic)
     }
 
+    @Test fun phoneClockRequiresItsOwnCapabilityAndUsesLittleEndian() {
+        val clockInfo = Wire.deviceInfo(bytes(0x4a, 0x5a, 1, 0, 244, 0, 3, 2))
+        assertEquals(Wire.DeviceInfo(Wire.MAX_VALUE, true, true), clockInfo)
+        assertArrayEquals(bytes(1, 1, 3), Wire.hello(automatic = true, clockSync = true))
+        assertArrayEquals(bytes(1, 1, 2), Wire.hello(clockSync = true))
+        assertArrayEquals(bytes(0x15, 0, 0xe1, 0x0b, 0x5e, 0xb6, 0xfe), Wire.clockSync(1_577_836_800, -330))
+        assertArrayEquals(bytes(0x15, 0, 0xe1, 0x0b, 0x5e, 0xe0, 1), Wire.clockSync(1_577_836_800, 480))
+        assertNull(Wire.clockSync(4_102_444_800, 0))
+        assertNull(Wire.clockSync(1_577_836_800, 841))
+    }
+
     @Test fun knownFirmwareAdpcmFrames() {
         val frame = ByteArray(Wire.FRAME_BYTES)
         val pcm = ShortArray(Wire.FRAME_SAMPLES)

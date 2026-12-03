@@ -1,8 +1,8 @@
 # 饺子游圆屏界面
 
-组件面向 466 × 466 的 AMOLED，包含启动过场、语对选择、双向会话和设置。`jz_ui_init()` 和 `jz_ui_set_state()` 由固件主任务持有 BSP 显示锁时调用。触控回调提交事件，由主任务更新设备状态。点按可跳过启动过场。页面切换和启动结束时会等当前触点抬起，再接受下一次点按。护符启动时轻摆，固件由 LVGL 绘制，同步提供 [GIF 素材](../../../assets/brand/jiaoziyou-boot.gif)。
+组件面向 466 × 466 的 AMOLED，包含启动过场、语对选择、双向会话和设置。`jz_ui_init()` 和 `jz_ui_set_state()` 由固件主任务持有 BSP 显示锁时调用。触控回调提交事件，由主任务更新设备状态。点按可跳过启动过场。光线沿「餃」徽章亮起，徽章随后缩入首页顶部。固件由 LVGL 绘制，另附 [开机动画设计 GIF](../../../assets/brand/jiaoziyou-boot.gif)。
 
-首页直接选择中英、中日或中韩。进入「设置」后上下滑动，点进扬声器音量或麦克风增益，沿粗圆环拖动，松手保存。「关于」显示出品方、版权说明和开源协议。「麦克风录播」和「播放测试音」可离线运行，试录时可点「结束录音」。设备未能读取电量时显示「电量未知」。
+首页选择英语、日语或韩语，可用「互换」调整起始方向。「设置」用七个圆形入口呈现，「音量」「麦克风」「亮度」使用粗圆环调节，松手保存。亮度页还可设置熄屏延时，「时间」可向支持校时的手机请求时间。「录播测试」和「音量测试」可离线运行。「关于」包含项目地址、出品方、版权说明和开源协议。
 
 手机发起蓝牙数字比对时，挂件显示六位配对号码，包括开头的零。只有两个屏幕上的号码相同时才点「确认」，号码不同则点「拒绝」。配对页会接管点按，等待旧触点抬起，配对结束后返回原页面。配对号码只保留在当前界面的内存中。
 
@@ -28,7 +28,7 @@ NODE_PATH="$PWD/jz-font-tools/node_modules" python firmware/components/jz_ui/too
 NODE_PATH="$PWD/jz-font-tools/node_modules" python firmware/components/jz_ui/tools/make_brand.py --skip-ios
 ```
 
-在 PowerShell 中，先运行 `$env:NODE_PATH = (Resolve-Path ./jz-font-tools/node_modules).Path`，再运行对应命令的 `python` 部分。`jz_producer-icon.png` 是已批准出品画面的 A 图标裁切，固件使用其 RGB565 版本。品牌图稿及出品标识的权利由 ALVIN EDGE CLOUD 保留。字体衍生素材附 [SIL Open Font License 1.1](assets/OFL.txt)。
+在 PowerShell 中，先运行 `$env:NODE_PATH = (Resolve-Path ./jz-font-tools/node_modules).Path`，再运行对应命令的 `python` 部分。固件使用带透明通道的启动徽章，以及关于页和彩蛋所需的 RGB565 图像。品牌图稿及出品标识的权利由 ALVIN EDGE CLOUD 保留。字体衍生素材附 [SIL Open Font License 1.1](assets/OFL.txt)。
 
 ## 宿主复测
 
