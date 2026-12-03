@@ -1,8 +1,8 @@
 # 饺子游圆屏界面
 
-组件面向 466 × 466 的 AMOLED，包含启动过场、首页、双向会话和设置自检。`jz_ui_init()` 和 `jz_ui_set_state()` 由固件主任务持有 BSP 显示锁时调用。触控回调只提交事件，由主任务更新设备状态。点按可跳过启动过场。页面切换和启动结束时会等当前触点抬起，再接受下一次点按。首屏的出品标记和护符来源见下文。
+组件面向 466 × 466 的 AMOLED，包含启动过场、语对选择、双向会话和设置。`jz_ui_init()` 和 `jz_ui_set_state()` 由固件主任务持有 BSP 显示锁时调用。触控回调提交事件，由主任务更新设备状态。点按可跳过启动过场。页面切换和启动结束时会等当前触点抬起，再接受下一次点按。护符启动时轻摆，固件由 LVGL 绘制，同步提供 [GIF 素材](../../../assets/brand/jiaoziyou-boot.gif)。
 
-在挂件首页点「设置」，可在离线时运行「麦克风录播」和「播放测试音」。试录时可点「结束录音」。设备未能读取电量时显示「电量未知」。
+首页直接选择中英、中日或中韩。进入「设置」后上下滑动，点进扬声器音量或麦克风增益，沿粗圆环拖动，松手保存。「关于」显示出品方、版权说明和开源协议。「麦克风录播」和「播放测试音」可离线运行，试录时可点「结束录音」。设备未能读取电量时显示「电量未知」。
 
 手机发起蓝牙数字比对时，挂件显示六位配对号码，包括开头的零。只有两个屏幕上的号码相同时才点「确认」，号码不同则点「拒绝」。配对页会接管点按，等待旧触点抬起，配对结束后返回原页面。配对号码只保留在当前界面的内存中。
 
@@ -18,11 +18,17 @@
 
 ```text
 python -m pip install Pillow==13.0.0 fonttools==4.69.1
-npm install --prefix ./jz-font-tools lv_font_conv@1.5.3
-python firmware/components/jz_ui/tools/make_assets.py /path/to/NotoSansCJKsc-Regular.otf ./jz-font-tools/node_modules/lv_font_conv/lv_font_conv.js
+npm install --prefix ./jz-font-tools lv_font_conv@1.5.3 @resvg/resvg-js@2.6.2
+NODE_PATH="$PWD/jz-font-tools/node_modules" python firmware/components/jz_ui/tools/make_assets.py /path/to/NotoSansCJKsc-Regular.otf ./jz-font-tools/node_modules/lv_font_conv/lv_font_conv.js
 ```
 
-护符使用 [`make_brand.py`](tools/make_brand.py) 中原创的路径图形生成。`jz_producer-icon.png` 是已批准出品画面的 A 图标裁切，两项素材均按屏幕色彩格式转为 RGB565。品牌图稿及出品标识的权利由 ALVIN EDGE CLOUD 保留。字体衍生素材附 [SIL Open Font License 1.1](assets/OFL.txt)。
+护符使用原创 [餃字 SVG 路径图稿](../../../assets/brand/jiaoziyou-mark.svg)。只需更新共享 PNG 和 168 × 168 RGB565 图像时，运行以下命令。
+
+```sh
+NODE_PATH="$PWD/jz-font-tools/node_modules" python firmware/components/jz_ui/tools/make_brand.py --skip-ios
+```
+
+在 PowerShell 中，先运行 `$env:NODE_PATH = (Resolve-Path ./jz-font-tools/node_modules).Path`，再运行对应命令的 `python` 部分。`jz_producer-icon.png` 是已批准出品画面的 A 图标裁切，固件使用其 RGB565 版本。品牌图稿及出品标识的权利由 ALVIN EDGE CLOUD 保留。字体衍生素材附 [SIL Open Font License 1.1](assets/OFL.txt)。
 
 ## 宿主复测
 

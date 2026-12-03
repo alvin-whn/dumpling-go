@@ -346,7 +346,18 @@ static void test_speaker_volume_and_diagnostics(void)
     }
     assert(app.mode == APP_IDLE && strcmp(app.ui.status, "录音已回放") == 0);
     assert(stub.playback_samples == DIAGNOSTIC_FRAMES * JZ_AUDIO_FRAME_SAMPLES);
-    assert(stub.playback_peak > 1000 && app.diagnostic_replay_ac > 1000);
+    assert(stub.playback_peak < REPLAY_PEAK_LIMIT && app.diagnostic_replay_ac > 1000);
+    assert(app.diagnostic_gain > REPLAY_GAIN_UNIT && app.diagnostic_output_ac > 4000);
+
+    stub.voice = false;
+    on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
+    capture_step(&app);
+    finish_capture(&app);
+    assert(app.diagnostic_gain == REPLAY_GAIN_UNIT);
+    for (unsigned i = 0; i <= REPLAY_CUE_FRAMES; ++i) {
+        playback_step(&app);
+    }
+    assert(app.mode == APP_IDLE && strcmp(app.ui.status, "收音太轻，请重试") == 0);
     free(app.audio);
 
     host_saved_volume = 255;
