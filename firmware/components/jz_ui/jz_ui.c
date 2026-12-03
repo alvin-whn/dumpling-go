@@ -15,12 +15,13 @@ enum {
     DISPLAY_SIZE = 466,
     MARK_SIZE = 168,
     PREVIEW_BYTES = 512,
-    BOOT_DISPLAY_MS = 2460,
-    BOOT_FRAME_MS = 33,
-    BOOT_CENTER_Y = 193,
+    BOOT_DISPLAY_MS = 2080,
+    BOOT_FRAME_MS = 32,
+    BOOT_CENTER_Y = 186,
     BOOT_DOCK_Y = 64,
-    BOOT_SEAL_SIZE = 183,
+    BOOT_SEAL_SIZE = 188,
     BOOT_DOCK_SIZE = 64,
+    BOOT_TRACE_COUNT = 2,
     PAIRING_NUMBER_MAX = 999999,
     TUNER_START_ANGLE = 118,
     TUNER_SWEEP = 304,
@@ -164,7 +165,9 @@ static struct {
     lv_timer_t *splash_timer;
     struct {
         lv_obj_t *veil;
-        lv_obj_t *trace;
+        lv_obj_t *halo;
+        lv_obj_t *bezel;
+        lv_obj_t *trace[BOOT_TRACE_COUNT];
         lv_obj_t *mark;
         lv_obj_t *title;
         lv_obj_t *subtitle;
@@ -946,21 +949,26 @@ static void build_more_settings(void)
 static void build_settings_about(void)
 {
     lv_obj_t *about = settings_screen(SETTINGS_ABOUT);
-    center_label(about, "关于", &jz_font_ui, MUTED, 39, 160);
-    button_t seal = button(about, "", ABOUT_MARK, 195, 64, 76, 76, 0x0C1615, INK);
-    add_mark(seal.object, 1, 74);
-    center_label(about, "饺子游", &jz_font_heading, INK, 146, 220);
-    center_label(about, "Dumpling Go  ·  Apache-2.0", &jz_font_ui, 0xA2E9D4, 182, 322);
-    center_label(about, "挂件与手机协作的随身翻译器", &jz_font_ui, MUTED, 205, 326);
-    panel(about, 61, 231, 344, 43, 0x152827, 0x365952, 21);
-    center_label(about, "github.com/alvin-whn/dumpling-go", &jz_font_ui, 0xD1F5E9, 238, 336);
+    center_label(about, "关于", &jz_font_ui, MUTED, 29, 160);
+    button_t seal = button(about, "", ABOUT_MARK, 201, 53, 64, 64, 0x0C1615, INK);
+    add_mark(seal.object, 1, 62);
+    center_label(about, "饺子游", &jz_font_heading, INK, 117, 220);
+    center_label(about, "Dumpling Go  ·  Apache-2.0", &jz_font_ui, 0xA2E9D4, 151, 322);
+    center_label(about, "挂件与手机协作的随身翻译器", &jz_font_ui, MUTED, 173, 326);
+    panel(about, 61, 200, 344, 37, 0x152827, 0x365952, 18);
+    center_label(about, "github.com/alvin-whn/dumpling-go", &jz_font_ui, 0xD1F5E9, 206, 336);
+
+    panel(about, 53, 243, 360, 46, 0x14211C, 0x32473D, 14);
+    center_label(about, "硬件致谢", &jz_font_ui, 0xABC8B6, 242, 180);
+    center_label(about, "Espressif ESP32-S3  ·  微雪 Waveshare", &jz_font_ui, INK, 263, 346);
+
     lv_obj_t *banner = lv_image_create(about);
     lv_image_set_src(banner, &jz_publisher_banner);
-    lv_obj_set_pos(banner, 105, 284);
-    label(about, "出品", &jz_font_ui, INK, LV_TEXT_ALIGN_LEFT, 332, 291, 52);
-    center_label(about, "https://alvin-whn.top", &jz_font_ui, 0x9BCAFF, 324, 282);
+    lv_obj_set_pos(banner, 105, 293);
+    label(about, "出品", &jz_font_ui, INK, LV_TEXT_ALIGN_LEFT, 332, 300, 52);
+    center_label(about, "https://alvin-whn.top", &jz_font_ui, 0x9BCAFF, 331, 282);
     center_label(about, "Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved.",
-                 &jz_font_ui, MUTED, 350, 378);
+                 &jz_font_ui, MUTED, 354, 378);
     back_capsule(about, SETTINGS_NAV + SETTINGS_LIST);
 
     lv_obj_t *dedication = settings_screen(SETTINGS_DEDICATION);
@@ -1543,31 +1551,50 @@ static int32_t boot_interpolate(int32_t from, int32_t to, int32_t fraction)
     return from + (to - from) * fraction / 1024;
 }
 
+static int32_t boot_ease_out(int32_t fraction)
+{
+    const int32_t remaining = 1024 - fraction;
+    return 1024 - remaining * remaining * remaining / (1024 * 1024);
+}
+
 static void render_boot(uint32_t elapsed)
 {
-    const int32_t reveal = boot_fraction(elapsed, 0, 720);
-    const int32_t until_docked = 1024 - boot_fraction(elapsed, 1697, 2386);
-    const int32_t dock = 1024 - until_docked * until_docked * until_docked / (1024 * 1024);
-    const int32_t seal_size = boot_interpolate(boot_interpolate(158, BOOT_SEAL_SIZE, reveal), BOOT_DOCK_SIZE, dock);
-    const int32_t center_y = boot_interpolate(BOOT_CENTER_Y, BOOT_DOCK_Y, dock);
+    const int32_t enter = boot_ease_out(boot_fraction(elapsed, 200, 790));
+    const int32_t dock = boot_ease_out(boot_fraction(elapsed, 1392, 2016));
+    const int32_t seal_size = boot_interpolate(boot_interpolate(144, BOOT_SEAL_SIZE, enter), BOOT_DOCK_SIZE, dock);
+    const int32_t center_y = boot_interpolate(boot_interpolate(BOOT_CENTER_Y + 10, BOOT_CENTER_Y, enter), BOOT_DOCK_Y, dock);
     lv_obj_set_y(ui.boot.mark, center_y - MARK_SIZE / 2);
     lv_image_set_scale(ui.boot.mark, (uint32_t)(seal_size * LV_SCALE_NONE / MARK_SIZE));
     lv_obj_set_style_image_opa(ui.boot.mark, (lv_opa_t)boot_interpolate(0, LV_OPA_COVER,
-                                                                      boot_fraction(elapsed, 0, 465)), 0);
-    lv_obj_set_style_bg_opa(ui.boot.veil, (lv_opa_t)boot_interpolate(LV_OPA_COVER, 0,
-                                                                    boot_fraction(elapsed, 1624, 2312)), 0);
+                                                                      boot_fraction(elapsed, 225, 690)), 0);
+    const int32_t veil_out = boot_fraction(elapsed, 1392, 1984);
+    lv_obj_set_style_bg_opa(ui.boot.veil, (lv_opa_t)boot_interpolate(LV_OPA_COVER, 0, veil_out), 0);
 
-    const int32_t trace_opacity = boot_interpolate(0, 225, boot_fraction(elapsed, 170, 394)) -
-                                  boot_interpolate(0, 225, boot_fraction(elapsed, 990, 1550));
-    set_visible(ui.boot.trace, trace_opacity > 0);
-    lv_arc_set_end_angle(ui.boot.trace, boot_interpolate(0, 360, boot_fraction(elapsed, 170, 985)));
-    lv_obj_set_style_arc_opa(ui.boot.trace, (lv_opa_t)trace_opacity, LV_PART_INDICATOR);
+    // Hold the etched rim after the two highlights have passed, then dissolve it before docking.
+    const int32_t rim = boot_fraction(elapsed, 172, 664) - boot_fraction(elapsed, 1280, 1648);
+    lv_obj_set_style_bg_opa(ui.boot.halo, (lv_opa_t)boot_interpolate(0, 108, rim), 0);
+    lv_obj_set_style_border_opa(ui.boot.halo, (lv_opa_t)boot_interpolate(0, 48, rim), 0);
+    lv_obj_set_style_border_opa(ui.boot.bezel, (lv_opa_t)boot_interpolate(0, 124, rim), 0);
 
-    const int32_t type_in = boot_fraction(elapsed, 664, 1082);
-    const int32_t type_opacity = boot_interpolate(0, LV_OPA_COVER, type_in) -
-                                 boot_interpolate(0, LV_OPA_COVER, boot_fraction(elapsed, 1624, 1943));
-    lv_obj_set_y(ui.boot.title, boot_interpolate(300, 293, type_in));
-    lv_obj_set_y(ui.boot.subtitle, boot_interpolate(341, 334, type_in));
+    for (unsigned i = 0; i < BOOT_TRACE_COUNT; ++i) {
+        const uint32_t delay = i * 72;
+        const int32_t head = boot_interpolate(0, 154, boot_ease_out(boot_fraction(elapsed, 78 + delay, 805 + delay)));
+        const int32_t tail = boot_interpolate(0, 154, boot_fraction(elapsed, 284 + delay, 950 + delay));
+        const int32_t opacity = boot_fraction(elapsed, 78 + delay, 270 + delay) -
+                                boot_fraction(elapsed, 660 + delay, 950 + delay);
+        const bool visible = opacity > 0 && head > tail;
+        set_visible(ui.boot.trace[i], visible);
+        if (visible) {
+            lv_arc_set_angles(ui.boot.trace[i], tail, head);
+            lv_obj_set_style_arc_opa(ui.boot.trace[i], (lv_opa_t)boot_interpolate(0, 236, opacity), LV_PART_INDICATOR);
+        }
+    }
+
+    const int32_t type_in = boot_ease_out(boot_fraction(elapsed, 488, 870));
+    const int32_t type_out = boot_fraction(elapsed, 1272, 1520);
+    const int32_t type_opacity = boot_interpolate(0, LV_OPA_COVER, type_in - type_out);
+    lv_obj_set_y(ui.boot.title, boot_interpolate(315, 304, type_in));
+    lv_obj_set_y(ui.boot.subtitle, boot_interpolate(358, 348, type_in));
     lv_obj_set_style_text_opa(ui.boot.title, (lv_opa_t)type_opacity, 0);
     lv_obj_set_style_text_opa(ui.boot.subtitle, (lv_opa_t)type_opacity, 0);
 }
@@ -1589,29 +1616,43 @@ static void build_boot(void)
         set_visible(ui.home.mark, false);
     }
     lv_obj_set_style_bg_opa(ui.splash, LV_OPA_TRANSP, 0);
-    ui.boot.veil = panel(ui.splash, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE, 0x14231C, 0x14231C, 0);
+    ui.boot.veil = panel(ui.splash, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE, 0x000000, 0x000000, 0);
     lv_obj_set_style_border_width(ui.boot.veil, 0, 0);
-    lv_obj_set_style_bg_grad_color(ui.boot.veil, lv_color_hex(0x080A0D), 0);
-    lv_obj_set_style_bg_grad_dir(ui.boot.veil, LV_GRAD_DIR_VER, 0);
 
-    const int32_t trace_size = 172;
-    ui.boot.trace = lv_arc_create(ui.splash);
-    lv_obj_remove_style_all(ui.boot.trace);
-    lv_obj_remove_flag(ui.boot.trace, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    place(ui.boot.trace, (DISPLAY_SIZE - trace_size) / 2, BOOT_CENTER_Y - trace_size / 2, trace_size, trace_size);
-    lv_arc_set_bg_angles(ui.boot.trace, 0, 360);
-    lv_arc_set_angles(ui.boot.trace, 0, 0);
-    lv_arc_set_rotation(ui.boot.trace, 233);
-    lv_obj_set_style_arc_color(ui.boot.trace, lv_color_hex(0xD9C58D), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_width(ui.boot.trace, 2, LV_PART_INDICATOR);
+    const int32_t halo_size = 260;
+    ui.boot.halo = panel(ui.splash, (DISPLAY_SIZE - halo_size) / 2, BOOT_CENTER_Y - halo_size / 2,
+                         halo_size, halo_size, 0x142C22, 0x54786B, LV_RADIUS_CIRCLE);
+    const int32_t bezel_size = 222;
+    ui.boot.bezel = panel(ui.splash, (DISPLAY_SIZE - bezel_size) / 2, BOOT_CENTER_Y - bezel_size / 2,
+                          bezel_size, bezel_size, 0x070E0B, 0x92794C, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_bg_opa(ui.boot.bezel, LV_OPA_TRANSP, 0);
+
+    static const struct {
+        int32_t size;
+        int32_t rotation;
+        uint32_t color;
+    } tracing[] = {{222, 200, 0xF2CD90}, {210, 20, 0x8EC7B2}};
+    for (unsigned i = 0; i < BOOT_TRACE_COUNT; ++i) {
+        lv_obj_t *arc = ui.boot.trace[i] = lv_arc_create(ui.splash);
+        lv_obj_remove_style_all(arc);
+        lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        const int32_t size = tracing[i].size;
+        place(arc, (DISPLAY_SIZE - size) / 2, BOOT_CENTER_Y - size / 2, size, size);
+        lv_arc_set_bg_angles(arc, 0, 360);
+        lv_arc_set_rotation(arc, tracing[i].rotation);
+        lv_obj_set_style_arc_color(arc, lv_color_hex(tracing[i].color), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_width(arc, 2, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_rounded(arc, true, LV_PART_INDICATOR);
+    }
 
     ui.boot.mark = lv_image_create(ui.splash);
     lv_image_set_src(ui.boot.mark, &jz_boot_mark_image);
     lv_obj_set_x(ui.boot.mark, (DISPLAY_SIZE - MARK_SIZE) / 2);
 
-    ui.boot.title = center_label(ui.splash, "饺子游", &jz_font_heading, 0xF6EDDA, 293, 230);
-    ui.boot.subtitle = center_label(ui.splash, "Dumpling Go", &jz_font_ui, 0xB2C6B9, 334, 240);
-    lv_obj_set_style_text_letter_space(ui.boot.subtitle, 2, 0);
+    ui.boot.title = center_label(ui.splash, "饺子游", &jz_font_heading, 0xFFF0D0, 304, 230);
+    lv_obj_set_style_text_letter_space(ui.boot.title, 5, 0);
+    ui.boot.subtitle = center_label(ui.splash, "Dumpling Go", &jz_font_ui, 0xADBCAB, 348, 240);
+    lv_obj_set_style_text_letter_space(ui.boot.subtitle, 3, 0);
     ui.boot.started = lv_tick_get();
     render_boot(0);
 }

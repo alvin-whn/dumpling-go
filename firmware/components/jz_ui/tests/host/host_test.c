@@ -122,7 +122,7 @@ static bool visible(const char *text)
     return find_label(lv_screen_active(), text, false) != NULL;
 }
 
-static void save_pairing_preview(const char *path)
+static void save_frame(const char *path)
 {
     FILE *output = fopen(path, "wb");
     assert(output);
@@ -151,7 +151,7 @@ static void pairing_cases(jz_ui_state_t *state, lv_indev_t *input, const char *p
     assert(visible("000007") && visible("号码相同才确认") && !visible("实时翻译"));
     assert(!visible("Dumpling Go"));
     if (preview) {
-        save_pairing_preview(preview);
+        save_frame(preview);
     }
     tap(233, 416, NO_EVENT);
     tap(ACCEPT_X, BUTTON_Y, JZ_UI_EVT_PAIR_ACCEPT);
@@ -492,6 +492,7 @@ static void settings_cases(lv_indev_t *input)
     tap(293, 339, NO_EVENT);
     assert(visible("饺子游") && visible("Dumpling Go  ·  Apache-2.0") && visible("出品"));
     assert(visible("github.com/alvin-whn/dumpling-go") && visible("https://alvin-whn.top"));
+    assert(visible("硬件致谢") && visible("Espressif ESP32-S3  ·  微雪 Waveshare"));
     assert(visible("Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved."));
     tap(CENTER_X, 102, NO_EVENT);
     tap(CENTER_X, 102, NO_EVENT);
@@ -772,9 +773,30 @@ static void exercise_display_restarts(void)
            DISPLAY_RESTARTS, idle_heap, idle_timers, event_count - initial_events);
 }
 
+static void save_boot_preview(const char *directory)
+{
+    enum { FRAME_COUNT = 46, TICKS_PER_FRAME = 3 };
+    fixture_t fixture = open_display(active_context);
+    for (unsigned i = 0; i < FRAME_COUNT; ++i) {
+        char path[1024];
+        int length = snprintf(path, sizeof(path), "%s/boot-%03u.ppm", directory, i);
+        assert(length > 0 && (size_t)length < sizeof(path));
+        lv_refr_now(fixture.display);
+        save_frame(path);
+        tick(TICKS_PER_FRAME);
+    }
+    assert(visible("实时翻译") && !visible("Dumpling Go"));
+    close_display(fixture);
+}
+
 int main(int argc, char **argv)
 {
     lv_init();
+    if (argc == 3 && strcmp(argv[1], "--boot-preview") == 0) {
+        save_boot_preview(argv[2]);
+        lv_deinit();
+        return 0;
+    }
     if (argc > 1 && strcmp(argv[1], "--endurance") == 0) {
         exercise_uptime();
         exercise_display_restarts();
