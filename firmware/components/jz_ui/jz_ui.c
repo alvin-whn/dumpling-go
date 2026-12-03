@@ -19,15 +19,13 @@ enum {
     PRODUCER_DISPLAY_MS = 650,
     MARK_DISPLAY_MS = 990,
     PAIRING_NUMBER_MAX = 999999,
-    TUNER_START_ANGLE = 135,
-    TUNER_SWEEP = 270,
-    TUNER_RADIUS = 146,
-    TUNER_STROKE = 29,
+    TUNER_START_ANGLE = 108,
+    TUNER_SWEEP = 324,
+    TUNER_RADIUS = 204,
+    TUNER_STROKE = 36,
     TUNER_TOUCH_PAD = 24,
     TUNER_DRAG_PAD = 34,
-    TUNER_RELEASE_PAD = 43,
     TUNER_END_SLOP = 12,
-    TUNER_RELEASE_ANGLE_DELTA = 22,
     SETTINGS_NAV = 0x100,
     INK = 0xF4F7F5,
     MUTED = 0xADB8B8,
@@ -546,7 +544,7 @@ static bool tuner_angle(lv_event_t *event, int radial_pad, int *angle)
     const int y = point.y - (area.y1 + lv_area_get_height(&area) / 2);
     const int radius_squared = x * x + y * y;
     const int inside = TUNER_RADIUS - TUNER_STROKE - radial_pad;
-    const int outside = TUNER_RADIUS + radial_pad;
+    const int outside = LV_MIN(TUNER_RADIUS + radial_pad, DISPLAY_SIZE / 2 - 1);
     if (radius_squared < inside * inside || radius_squared > outside * outside) {
         return false;
     }
@@ -591,14 +589,11 @@ static void on_tuner_event(lv_event_t *event)
             preview_tuner_point(event, false);
         }
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        int release_angle;
-        const bool changed = ui.settings.editing && available && code == LV_EVENT_RELEASED &&
-                             tuner_angle(event, TUNER_RELEASE_PAD, &release_angle) &&
-                             LV_ABS(release_angle - ui.settings.last_angle) <= TUNER_RELEASE_ANGLE_DELTA;
+        const bool commit = ui.settings.editing && available && code == LV_EVENT_RELEASED;
         ui.settings.editing = false;
-        // The touch driver reports its last sample at lift. Keep the last valid preview.
+        // The released point can drift off the arc. Save the value already previewed while pressed.
         const uint8_t position = (uint8_t)lv_arc_get_value(ui.settings.arc);
-        if (changed && position != saved_tuner_position() && ui.on_event) {
+        if (commit && position != saved_tuner_position() && ui.on_event) {
             const tuner_config_t *config = current_tuner();
             ui.on_event(config->event, (uint8_t)(position * config->step), ui.event_context);
         } else {
@@ -610,12 +605,10 @@ static void on_tuner_event(lv_event_t *event)
 static void build_settings_tuner(void)
 {
     lv_obj_t *tuner = ui.settings.tuner = settings_container(ui.page_root, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
-    const int center_y = 238;
-    const int padded_radius = TUNER_RADIUS + TUNER_TOUCH_PAD;
     lv_obj_t *arc = ui.settings.arc = lv_arc_create(tuner);
     lv_obj_remove_style_all(arc);
     lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
-    place(arc, DISPLAY_SIZE / 2 - TUNER_RADIUS, center_y - TUNER_RADIUS, 2 * TUNER_RADIUS, 2 * TUNER_RADIUS);
+    place(arc, DISPLAY_SIZE / 2 - TUNER_RADIUS, DISPLAY_SIZE / 2 - TUNER_RADIUS, 2 * TUNER_RADIUS, 2 * TUNER_RADIUS);
     lv_arc_set_bg_angles(arc, TUNER_START_ANGLE, TUNER_START_ANGLE + TUNER_SWEEP - 360);
     lv_obj_set_style_arc_width(arc, TUNER_STROKE, LV_PART_MAIN);
     lv_obj_set_style_arc_width(arc, TUNER_STROKE, LV_PART_INDICATOR);
@@ -635,17 +628,16 @@ static void build_settings_tuner(void)
     ui.settings.tuner_title = center_label(tuner, "", &jz_font_body, INK, 156, 200);
     ui.settings.tuner_value = center_label(tuner, "", &jz_font_pairing, INK, 206, 170);
     ui.settings.tuner_unit = center_label(tuner, "", &jz_font_ui, JADE_TEXT, 269, 120);
-    label(tuner, "0", &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 106, 352, 62);
-    ui.settings.tuner_max = label(tuner, "", &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 298, 352, 62);
+    label(tuner, "0", &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 126, 363, 54);
+    ui.settings.tuner_max = label(tuner, "", &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 286, 363, 54);
 
-    lv_obj_t *touch = ui.settings.touch = settings_container(tuner, DISPLAY_SIZE / 2 - padded_radius,
-        center_y - padded_radius, 2 * padded_radius + 1, 2 * padded_radius + 1);
+    lv_obj_t *touch = ui.settings.touch = settings_container(tuner, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
     lv_obj_add_flag(touch, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(touch, on_tuner_event, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(touch, on_tuner_event, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(touch, on_tuner_event, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(touch, on_tuner_event, LV_EVENT_PRESS_LOST, NULL);
-    button(tuner, "返回", SETTINGS_NAV + SETTINGS_LIST, 163, 395, 140, 48, CONTROL, INK);
+    button(tuner, "返回", SETTINGS_NAV + SETTINGS_LIST, 182, 344, 102, 48, CONTROL, INK);
 }
 
 static void build_settings_about(void)
@@ -674,6 +666,7 @@ static void show_settings(settings_page_t page)
     set_visible(ui.settings.list, page == SETTINGS_LIST);
     set_visible(ui.settings.tuner, tuner_is_open());
     set_visible(ui.settings.about, page == SETTINGS_ABOUT);
+    set_visible(ui.connection, !tuner_is_open());
     if (tuner_is_open()) {
         const tuner_config_t *config = current_tuner();
         lv_arc_set_range(ui.settings.arc, 0, config->maximum / config->step);

@@ -264,11 +264,11 @@ static void repeat_cases(jz_ui_state_t *state)
     puts("Bounded UTF-8 and repeated updates, pairing changes and page recovery passed");
 }
 
-static void settings_cases(void)
+static void settings_cases(lv_indev_t *input)
 {
     enum {
-        CENTER_X = 233, CENTER_Y = 238, TOP_Y = 108, LEFT_X = 103, RIGHT_X = 363,
-        MIN_X = 141, MAX_X = 325, END_Y = 330, BACK_Y = 416,
+        CENTER_X = 233, CENTER_Y = 233, TOP_Y = 47, LEFT_X = 47, RIGHT_X = 419,
+        MIN_X = 176, MAX_X = 290, END_Y = 410, BACK_Y = 416, TUNER_BACK_Y = 368,
         VOLUME_Y = 150, GAIN_Y = 216, MIC_Y = 282, TONE_Y = 346,
     };
     jz_ui_state_t state = {
@@ -304,6 +304,7 @@ static void settings_cases(void)
     tap(CENTER_X, VOLUME_Y, NO_EVENT);
     assert(activity_count == before_activity + 1);
     assert(visible("扬声器音量") && visible("90") && visible("%") && !visible("麦克风录播"));
+    assert(!visible("未连接  ·  电量未知"));
     lv_obj_t *readout = find_label(lv_screen_active(), "90", false);
     assert(readout);
 
@@ -323,24 +324,32 @@ static void settings_cases(void)
     state.volume_percent = 0;
     jz_ui_set_state(&state);
     tap(MIN_X, END_Y, NO_EVENT);
-    tap(MAX_X, END_Y, JZ_UI_EVT_VOLUME_CHANGED);
-    assert(last_value == 100);
+    before = event_count;
+    pointer_at(MIN_X, END_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MAX_X, END_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MAX_X, END_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before && strcmp(lv_label_get_text(readout), "0") == 0);
+
+    state.volume_percent = 90;
+    jz_ui_set_state(&state);
+    pointer_at(RIGHT_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MAX_X, END_Y, LV_INDEV_STATE_PRESSED);
+    assert(event_count == before && strcmp(lv_label_get_text(readout), "100") == 0);
+    // Lift after one stray sample at the center instead of at the last valid point.
+    pointer_at(CENTER_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(CENTER_X, CENTER_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before + 1 && last_event == JZ_UI_EVT_VOLUME_CHANGED && last_value == 100);
     state.volume_percent = 100;
     jz_ui_set_state(&state);
 
     before_activity = activity_count;
     tap(CENTER_X, CENTER_Y, NO_EVENT);
-    tap(CENTER_X, 369, NO_EVENT);
+    tap(CENTER_X, 427, NO_EVENT);
     assert(activity_count == before_activity);
     before = event_count;
-    pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
-    pointer_at(CENTER_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
-    pointer_at(CENTER_X, CENTER_Y, LV_INDEV_STATE_RELEASED);
-    assert(event_count == before && strcmp(lv_label_get_text(readout), "100") == 0);
-
-    pointer_at(MIN_X, END_Y, LV_INDEV_STATE_PRESSED);
     pointer_at(MAX_X, END_Y, LV_INDEV_STATE_PRESSED);
-    pointer_at(MAX_X, END_Y, LV_INDEV_STATE_RELEASED);
+    pointer_at(MIN_X, END_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MIN_X, END_Y, LV_INDEV_STATE_RELEASED);
     assert(event_count == before && strcmp(lv_label_get_text(readout), "100") == 0);
 
     pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
@@ -351,37 +360,41 @@ static void settings_cases(void)
     pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_RELEASED);
     assert(event_count == before && strcmp(lv_label_get_text(readout), "100") == 0);
 
-    before_activity = activity_count;
-    pointer_at(CENTER_X, 139, LV_INDEV_STATE_PRESSED);
-    assert(activity_count == before_activity + 1 && strcmp(lv_label_get_text(readout), "50") == 0);
-    pointer_at(133, 138, LV_INDEV_STATE_PRESSED);
-    assert(strcmp(lv_label_get_text(readout), "33") == 0);
     pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
-    // The final point is outside the tracking annulus but near the last valid angle.
-    pointer_at(262, 54, LV_INDEV_STATE_PRESSED);
+    assert(strcmp(lv_label_get_text(readout), "50") == 0);
+    lv_indev_wait_release(input);
+    pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before && strcmp(lv_label_get_text(readout), "100") == 0);
+
+    before_activity = activity_count;
+    pointer_at(CENTER_X, 87, LV_INDEV_STATE_PRESSED);
+    assert(activity_count == before_activity + 1 && strcmp(lv_label_get_text(readout), "50") == 0);
+    pointer_at(CENTER_X + 10, TOP_Y, LV_INDEV_STATE_PRESSED);
+    assert(strcmp(lv_label_get_text(readout), "51") == 0);
+    pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
+    // A sample outside the visible screen cannot change the previewed value.
+    pointer_at(12, 12, LV_INDEV_STATE_PRESSED);
     assert(event_count == before && strcmp(lv_label_get_text(readout), "50") == 0);
-    pointer_at(262, 54, LV_INDEV_STATE_RELEASED);
+    pointer_at(12, 12, LV_INDEV_STATE_RELEASED);
     assert(event_count == before + 1 && last_event == JZ_UI_EVT_VOLUME_CHANGED && last_value == 50);
     state.volume_percent = 50;
     jz_ui_set_state(&state);
 
-    before = event_count;
-    pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
-    pointer_at(LEFT_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
-    pointer_at(42, CENTER_Y, LV_INDEV_STATE_PRESSED);
-    pointer_at(42, CENTER_Y, LV_INDEV_STATE_RELEASED);
-    assert(event_count == before && strcmp(lv_label_get_text(readout), "50") == 0);
-
-    tap(CENTER_X, BACK_Y, NO_EVENT);
+    tap(CENTER_X, TUNER_BACK_Y, NO_EVENT);
     assert(visible("50%  >") && visible("24 dB  >") && visible("设备设置"));
+    assert(visible("未连接  ·  电量未知"));
     tap(CENTER_X, GAIN_Y, NO_EVENT);
     assert(visible("麦克风增益") && visible("24") && visible("dB"));
     tap(CENTER_X, TOP_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);
     assert(last_value == 15);
     state.mic_gain_db = 15;
     jz_ui_set_state(&state);
-    tap(MAX_X, END_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);
-    assert(last_value == 30);
+    before = event_count;
+    pointer_at(RIGHT_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(MAX_X, END_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(CENTER_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(CENTER_X, CENTER_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before + 1 && last_event == JZ_UI_EVT_MIC_GAIN_CHANGED && last_value == 30);
     state.mic_gain_db = 30;
     jz_ui_set_state(&state);
     tap(MIN_X, END_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);
@@ -401,7 +414,7 @@ static void settings_cases(void)
     state.pairing_pending = false;
     jz_ui_set_state(&state);
     assert(visible("麦克风增益") && visible("24"));
-    tap(CENTER_X, BACK_Y, NO_EVENT);
+    tap(CENTER_X, TUNER_BACK_Y, NO_EVENT);
 
     state.phase = JZ_UI_PHASE_RECORDING;
     jz_ui_set_state(&state);
@@ -719,7 +732,7 @@ int main(int argc, char **argv)
     jz_ui_state_t state = {.battery_percent = -1};
     pairing_cases(&state, fixture.input, argc > 1 ? argv[1] : NULL);
     repeat_cases(&state);
-    settings_cases();
+    settings_cases(fixture.input);
 
     close_display(fixture);
     lv_deinit();
