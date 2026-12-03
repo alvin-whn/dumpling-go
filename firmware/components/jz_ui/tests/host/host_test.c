@@ -25,6 +25,7 @@ static lv_indev_state_t input_state;
 static int last_event = NO_EVENT;
 static uint8_t last_value;
 static unsigned event_count;
+static unsigned activity_count;
 static unsigned rendered_frames;
 static void *active_context = &last_event;
 static unsigned fail_object_create;
@@ -60,6 +61,10 @@ static void on_event(jz_ui_event_t event, uint8_t value, void *context)
 {
     assert(context && context == active_context);
     assert(event == JZ_UI_EVT_VOLUME_CHANGED || event == JZ_UI_EVT_MIC_GAIN_CHANGED || value == 0);
+    if (event == JZ_UI_EVT_ACTIVITY) {
+        ++activity_count;
+        return;
+    }
     last_event = event;
     last_value = value;
     ++event_count;
@@ -294,22 +299,26 @@ static void settings_cases(void)
     tap(CENTER_X, MIC_Y, JZ_UI_EVT_TEST_MIC);
     tap(CENTER_X, TONE_Y, JZ_UI_EVT_TEST_TONE);
     tap(CENTER_X, BACK_Y, JZ_UI_EVT_BACK);
+    unsigned before_activity = activity_count;
     tap(CENTER_X, VOLUME_Y, NO_EVENT);
+    assert(activity_count == before_activity + 1);
     assert(visible("扬声器音量") && visible("90") && visible("%") && !visible("麦克风录播"));
     lv_obj_t *readout = find_label(lv_screen_active(), "90", false);
     assert(readout);
 
     unsigned before = event_count;
+    before_activity = activity_count;
     pointer_at(RIGHT_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
     pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
-    assert(event_count == before && visible("50"));
+    assert(event_count == before && activity_count == before_activity + 1 && visible("50"));
     jz_ui_set_state(&state);
     assert(visible("50"));
     pointer_at(LEFT_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
     pointer_at(MIN_X, END_Y, LV_INDEV_STATE_PRESSED);
     assert(event_count == before && strcmp(lv_label_get_text(readout), "0") == 0);
     pointer_at(MIN_X, END_Y, LV_INDEV_STATE_RELEASED);
-    assert(event_count == before + 1 && last_event == JZ_UI_EVT_VOLUME_CHANGED && last_value == 0);
+    assert(event_count == before + 1 && activity_count == before_activity + 1 &&
+           last_event == JZ_UI_EVT_VOLUME_CHANGED && last_value == 0);
     state.volume_percent = 0;
     jz_ui_set_state(&state);
     tap(MIN_X, END_Y, NO_EVENT);
@@ -318,8 +327,10 @@ static void settings_cases(void)
     state.volume_percent = 100;
     jz_ui_set_state(&state);
 
+    before_activity = activity_count;
     tap(CENTER_X, CENTER_Y, NO_EVENT);
     tap(CENTER_X, 369, NO_EVENT);
+    assert(activity_count == before_activity);
     before = event_count;
     pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
     pointer_at(CENTER_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
@@ -379,12 +390,13 @@ static void settings_cases(void)
     jz_ui_set_state(&state);
 
     before = event_count;
+    before_activity = activity_count;
     pointer_at(CENTER_X, TONE_Y, LV_INDEV_STATE_PRESSED);
     pointer_at(CENTER_X, 320, LV_INDEV_STATE_PRESSED);
     pointer_at(CENTER_X, 289, LV_INDEV_STATE_PRESSED);
     pointer_at(CENTER_X, 250, LV_INDEV_STATE_PRESSED);
     pointer_at(CENTER_X, 250, LV_INDEV_STATE_RELEASED);
-    assert(event_count == before);
+    assert(event_count == before && activity_count == before_activity + 1);
     lv_obj_t *about_row = find_label(lv_screen_active(), "关于", false);
     assert(about_row);
     lv_area_t about_rect;
@@ -392,6 +404,7 @@ static void settings_cases(void)
     const int about_y = about_rect.y1 + lv_area_get_height(&about_rect) / 2;
     assert(about_y < 384);
     tap(CENTER_X, about_y, NO_EVENT);
+    assert(activity_count == before_activity + 2);
     assert(visible("饺子游") && visible("Dumpling Go") && visible("ALVIN EDGE CLOUD"));
     assert(visible("开源协议 Apache-2.0"));
     assert(visible("Copyright © 2026 ALVIN EDGE CLOUD.\nAll Rights Reserved."));

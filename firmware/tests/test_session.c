@@ -302,6 +302,11 @@ static void test_speaker_volume_and_diagnostics(void)
     assert(app.ui.volume_percent == 90 && host_volume_commits == 0);
     on_touch(&app, JZ_UI_EVT_OPEN_SETTINGS, 0);
 
+    app.dimmed = true;
+    ui_callback(JZ_UI_EVT_ACTIVITY, 0, &app);
+    service_events(&app);
+    assert(!app.dimmed && host_volume_commits == 0 && host_mic_gain_commits == 0);
+
     ui_callback(JZ_UI_EVT_VOLUME_CHANGED, 100, &app);
     service_events(&app);
     on_touch(&app, JZ_UI_EVT_VOLUME_CHANGED, 100);

@@ -303,6 +303,13 @@ static bool button_on_active_page(lv_obj_t *object)
     return false;
 }
 
+static void notify_activity(void)
+{
+    if (ui.on_event) {
+        ui.on_event(JZ_UI_EVT_ACTIVITY, 0, ui.event_context);
+    }
+}
+
 static void on_button_event(lv_event_t *event)
 {
     lv_obj_t *object = lv_event_get_target_obj(event);
@@ -329,6 +336,7 @@ static void on_button_event(lv_event_t *event)
         const uintptr_t action = (uintptr_t)lv_event_get_user_data(event);
         if (action >= SETTINGS_NAV && action <= SETTINGS_NAV + SETTINGS_ABOUT) {
             show_settings((settings_page_t)(action - SETTINGS_NAV));
+            notify_activity();
         } else if (ui.on_event) {
             ui.on_event((jz_ui_event_t)action, 0, ui.event_context);
         }
@@ -448,6 +456,16 @@ static lv_obj_t *settings_accessory(button_t row, const char *text, uint32_t col
     return accessory;
 }
 
+static void on_settings_scroll_begin(lv_event_t *event)
+{
+    lv_indev_t *input = lv_indev_active();
+    // LVGL also announces the release animation as a scroll begin.
+    if (input && lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED && !ui.splash &&
+        button_on_active_page(lv_event_get_current_target_obj(event))) {
+        notify_activity();
+    }
+}
+
 static void build_settings_list(void)
 {
     lv_obj_t *list = ui.settings.list = settings_container(ui.page_root, 0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
@@ -465,6 +483,7 @@ static void build_settings_list(void)
     lv_obj_set_style_width(scroll, 3, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_right(scroll, 2, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(scroll, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
+    lv_obj_add_event_cb(scroll, on_settings_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL);
 
     ui.settings.volume_entry = settings_row(scroll, tuner_config[SETTINGS_VOLUME].title, SETTINGS_NAV + SETTINGS_VOLUME, 0);
     ui.settings.volume_value = settings_accessory(ui.settings.volume_entry, "", JADE_TEXT);
@@ -553,6 +572,9 @@ static void on_tuner_event(lv_event_t *event)
     const bool available = ui.settings.enabled && !ui.pairing.pending && !ui.splash;
     if (code == LV_EVENT_PRESSED) {
         ui.settings.editing = available && preview_tuner_point(event, true);
+        if (ui.settings.editing) {
+            notify_activity();
+        }
     } else if (code == LV_EVENT_PRESSING) {
         if (ui.settings.editing && available) {
             preview_tuner_point(event, false);

@@ -1214,12 +1214,14 @@ static void receive_control(app_t *app, const uint8_t *value, size_t size)
 
 static void on_touch(app_t *app, jz_ui_event_t touch, uint8_t value)
 {
-    if (app->dimmed) {
-        display_active(app);
+    const bool was_dimmed = app->dimmed;
+    display_active(app);
+    if (was_dimmed && touch != JZ_UI_EVT_VOLUME_CHANGED && touch != JZ_UI_EVT_MIC_GAIN_CHANGED) {
         return;
     }
-    display_active(app);
     switch (touch) {
+    case JZ_UI_EVT_ACTIVITY:
+        break;
     case JZ_UI_EVT_SELECT_EN:
     case JZ_UI_EVT_SELECT_JA:
     case JZ_UI_EVT_SELECT_KO:
