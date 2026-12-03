@@ -18,6 +18,12 @@ Debug 模式下可添加 `--device-preview` 直接打开设备页，添加 `--la
 
 安装到 iPhone 时，在 Xcode 的 Signing & Capabilities 选择有设备运行权限的开发团队。签名团队由实际分发方配置。Bundle ID 为 `com.alvinedgecloud.dumplinggo`。
 
+## Windows 准备真机测试包
+
+在有权运行工作流的仓库中，打开 **Actions → iOS → Run workflow**，勾选 `package_unsigned_device`。GitHub 的 macOS 运行器会构建 iPhone 真机 IPA。成功后下载 `dumpling-go-ios-device-unsigned-*` 工件，解压并核对包内 `SHA256SUMS`。 [iOS 工作流](https://github.com/alvin-whn/dumpling-go/actions/workflows/ios.yml)
+
+该 IPA 需要签名才能装到 iPhone。已有付费开发者账号时，可以从 Windows 用支持该账号的 IPA 签名工具做 USB 安装，或由开发者团队在 macOS CI 中签名并分发。免费个人团队的描述文件有效期为 7 天。饺子游目前等待公开签名安装包。 [Apple 账号及签名说明](https://developer.apple.com/cn/help/account/basics/about-your-developer-account/) · [GitHub CI 签名说明](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)
+
 ## 真机操作
 
 1. 在「翻译」页选择语言组合，点「准备语言包」并完成 iPhone 的系统下载。可在文字输入框验证两个翻译方向。

@@ -7,10 +7,12 @@
 | 素材 | 来源 |
 | --- | --- |
 | 繁体「餃」字主标全尺寸 PNG | [品牌原图](../assets/brand/jiaoziyou-mark.png) |
+| GitHub 横幅和启动 GIF | [品牌横幅](../assets/brand/dumpling-go-readme-banner.svg) · [启动动画](../assets/brand/jiaoziyou-boot.gif) |
 | 启动出品图标、RGB565 画面和字体许可 | [圆屏启动资源](../firmware/components/jz_ui/assets/) |
 | 启动过场、语言首页、会话和诊断 | [LVGL 实现](../firmware/components/jz_ui/jz_ui.c) |
-| 到货刷机和真机自检流程 | [固件指南](../firmware/README.md) |
-| 可直接用于剪辑的 466 × 466 界面图 | [原尺寸 PNG](media/) |
+| 刷机、自检与真机记录 | [固件指南](../firmware/README.md) |
+| dev.15 圆屏原尺寸渲染 | [首页](media/pendant-v015/home.png) · [设置](media/pendant-v015/settings-overview.png) · [三阶段译文合图](media/pendant-v015/translation-stages.png) |
+| 样机与配件实拍 | [原包装](media/pendant-v015/waveshare-package.jpg) · [开箱](media/pendant-v015/waveshare-unboxing.jpg) |
 | 六位数字比对页 | [示例配对界面](media/host-ui-preview-pairing.png) |
 | 微雪投稿封面和圆屏交互图，1920 × 1080 | [概念渲染封面](media/waveshare-dumpling-go-cover.jpg) · [圆屏交互图](media/waveshare-dumpling-go-round-ui.jpg) |
 | iPhone 17 模拟器原图 | [浅色翻译页](media/ios-conversation-light.png) · [深色设备页](media/ios-device-dark.png) |
@@ -19,7 +21,7 @@
 
 ![启动、语言首页、模拟会话和自检界面](media/host-ui-preview-contact.png)
 
-## 到货后优先留档的镜头
+## 真机联调与补拍镜头
 
 | 镜头 | 操作与验收标准 |
 | --- | --- |

@@ -21,7 +21,7 @@ idf.py merge-bin --format raw --flash-offset 0x0 --output dumpling-go-175c.bin
 
 ## 刷写合并固件
 
-从 [预发行页面](https://github.com/alvin-whn/dumpling-go/releases) 下载并解压刷机包。按提交复测时，从成功的 [Firmware 构建](https://github.com/alvin-whn/dumpling-go/actions/workflows/firmware.yml) 下载对应产物。产物包含 `dumpling-go-175c.bin`、`SHA256SUMS`、`dependencies.lock`、本指南及许可文件。`third-party/` 收录实际参与构建的第三方组件许可和 NOTICE 文件。在解压目录用 `sha256sum -c SHA256SUMS` 校验，或在 PowerShell 用 `Get-FileHash .\dumpling-go-175c.bin -Algorithm SHA256` 将结果与清单比对。
+从 [dev.15 预发行](https://github.com/alvin-whn/dumpling-go/releases/tag/v0.1.0-dev.15) 下载并解压 1.75C 刷机包。按提交复测时，从成功的 [Firmware 构建](https://github.com/alvin-whn/dumpling-go/actions/workflows/firmware.yml) 下载对应产物。产物包含 `dumpling-go-175c.bin`、`SHA256SUMS`、`dependencies.lock`、本指南及许可文件。`third-party/` 收录实际参与构建的第三方组件许可和 NOTICE 文件。在解压目录用 `sha256sum -c SHA256SUMS` 校验，或在 PowerShell 用 `Get-FileHash .\dumpling-go-175c.bin -Algorithm SHA256` 将结果与清单比对。
 
 1. 用支持数据传输的 USB-C 线连接设备，确认串口并关闭占用它的串口监视器。命令以 Windows 的 `COM5` 为例，请替换为实际端口。
 2. 在 Python 3.11 或 3.12 环境安装刷机工具。
