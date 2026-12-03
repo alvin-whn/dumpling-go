@@ -12,6 +12,7 @@ static struct {
     bool block_audio_once;
     esp_err_t stop_result;
     bool voice;
+    unsigned reference_hz;
     unsigned control_sends;
     unsigned audio_sends;
     unsigned disconnects;
@@ -118,7 +119,12 @@ esp_err_t jz_board_capture_start(void) { return ESP_OK; }
 esp_err_t jz_board_capture_read(int16_t *samples, size_t sample_count)
 {
     for (size_t i = 0; i < sample_count; ++i) {
-        samples[i] = stub.voice ? ((i & 1) ? 1800 : -1800) : 0;
+        if (stub.reference_hz) {
+            float phase = (float)i * (6.28318530718f * stub.reference_hz / JZ_BOARD_AUDIO_SAMPLE_RATE);
+            samples[i] = (int16_t)(1800.0f * sinf(phase));
+        } else {
+            samples[i] = stub.voice ? ((i & 1) ? 1800 : -1800) : 0;
+        }
     }
     return ESP_OK;
 }
@@ -335,12 +341,13 @@ static void test_speaker_volume_and_diagnostics(void)
     assert(app.mode == APP_IDLE && stub.playback_samples == JZ_BOARD_AUDIO_SAMPLE_RATE);
     assert(stub.playback_peak == TONE_PEAK_PCM && strcmp(app.ui.status, "测试音已播放") == 0);
 
-    stub.voice = true;
+    stub.reference_hz = 800;
     on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
     for (unsigned i = 0; i < DIAGNOSTIC_FRAMES; ++i) {
         capture_step(&app);
     }
-    assert(app.mode == APP_PLAY && app.diagnostic_mono_ac == 1800);
+    assert(app.mode == APP_PLAY && app.diagnostic_mono_ac > 1000);
+    assert(app.diagnostic_reference_frames[0] == DIAGNOSTIC_FRAMES && app.diagnostic_reference_frames[1] == 0);
     for (unsigned i = 0; i < REPLAY_CUE_FRAMES; ++i) {
         playback_step(&app);
     }
@@ -354,7 +361,7 @@ static void test_speaker_volume_and_diagnostics(void)
     assert(stub.playback_peak < REPLAY_PEAK_LIMIT && app.diagnostic_replay_ac > 1000);
     assert(app.diagnostic_gain > REPLAY_GAIN_UNIT && app.diagnostic_output_ac > 4000);
 
-    stub.voice = false;
+    stub.reference_hz = 0;
     on_touch(&app, JZ_UI_EVT_TEST_MIC, 0);
     capture_step(&app);
     finish_capture(&app);

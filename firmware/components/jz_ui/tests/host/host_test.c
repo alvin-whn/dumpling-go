@@ -279,10 +279,11 @@ static void settings_cases(void)
     };
     jz_ui_set_state(&state);
     tick(4);
-    assert(visible("中英") && visible("中日") && visible("中韩") && visible("开始对话") && visible("设置"));
-    tap(CENTER_X, 150, JZ_UI_EVT_SELECT_EN);
-    tap(CENTER_X, 217, JZ_UI_EVT_SELECT_JA);
-    tap(CENTER_X, 283, JZ_UI_EVT_SELECT_KO);
+    assert(visible("语音翻译") && !visible("饺子游") && visible("开始对话") && visible("设置"));
+    assert(visible("中英") && visible("中日") && visible("中韩") && visible("EN") && visible("JA") && visible("KO"));
+    tap(100, 183, JZ_UI_EVT_SELECT_EN);
+    tap(CENTER_X, 210, JZ_UI_EVT_SELECT_JA);
+    tap(365, 238, JZ_UI_EVT_SELECT_KO);
     tap(CENTER_X, 357, JZ_UI_EVT_START);
     tap(CENTER_X, BACK_Y, JZ_UI_EVT_OPEN_SETTINGS);
 
@@ -350,8 +351,29 @@ static void settings_cases(void)
     pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_RELEASED);
     assert(event_count == before && strcmp(lv_label_get_text(readout), "100") == 0);
 
+    before_activity = activity_count;
+    pointer_at(CENTER_X, 139, LV_INDEV_STATE_PRESSED);
+    assert(activity_count == before_activity + 1 && strcmp(lv_label_get_text(readout), "50") == 0);
+    pointer_at(133, 138, LV_INDEV_STATE_PRESSED);
+    assert(strcmp(lv_label_get_text(readout), "33") == 0);
+    pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
+    // The final point is outside the tracking annulus but near the last valid angle.
+    pointer_at(262, 54, LV_INDEV_STATE_PRESSED);
+    assert(event_count == before && strcmp(lv_label_get_text(readout), "50") == 0);
+    pointer_at(262, 54, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before + 1 && last_event == JZ_UI_EVT_VOLUME_CHANGED && last_value == 50);
+    state.volume_percent = 50;
+    jz_ui_set_state(&state);
+
+    before = event_count;
+    pointer_at(CENTER_X, TOP_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(LEFT_X, CENTER_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(42, CENTER_Y, LV_INDEV_STATE_PRESSED);
+    pointer_at(42, CENTER_Y, LV_INDEV_STATE_RELEASED);
+    assert(event_count == before && strcmp(lv_label_get_text(readout), "50") == 0);
+
     tap(CENTER_X, BACK_Y, NO_EVENT);
-    assert(visible("100%  >") && visible("24 dB  >") && visible("设备设置"));
+    assert(visible("50%  >") && visible("24 dB  >") && visible("设备设置"));
     tap(CENTER_X, GAIN_Y, NO_EVENT);
     assert(visible("麦克风增益") && visible("24") && visible("dB"));
     tap(CENTER_X, TOP_Y, JZ_UI_EVT_MIC_GAIN_CHANGED);

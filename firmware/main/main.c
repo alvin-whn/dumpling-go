@@ -173,6 +173,7 @@ typedef struct {
     jz_board_capture_stats_t diagnostic_input;
     unsigned diagnostic_mono_ac;
     unsigned diagnostic_voice_frames;
+    unsigned diagnostic_reference_frames[2];
     unsigned diagnostic_replay_ac;
     unsigned diagnostic_output_ac;
     unsigned diagnostic_gain;
@@ -633,6 +634,7 @@ static void start_capture(app_t *app, bool is_local_test, uint8_t source)
         app->diagnostic_input = (jz_board_capture_stats_t){0};
         app->diagnostic_mono_ac = 0;
         app->diagnostic_voice_frames = 0;
+        memset(app->diagnostic_reference_frames, 0, sizeof(app->diagnostic_reference_frames));
         show_status(app, "正在录音，约 4 秒后回放");
         return;
     }
@@ -715,11 +717,12 @@ static void finish_capture(app_t *app)
     }
     if (app->turn == 0) {
         ESP_LOGI(TAG, "Local mic: frames=%u gain_db=%u left_ac=%u right_ac=%u mono_ac=%u "
-                 "voice_level_frames=%u left_clipped=%u right_clipped=%u",
+                 "voice_level_frames=%u left_clipped=%u right_clipped=%u ref_800_frames=%u ref_1500_frames=%u",
                  (unsigned)app->frames, (unsigned)app->ui.mic_gain_db,
                  app->diagnostic_input.left_ac, app->diagnostic_input.right_ac,
                  app->diagnostic_mono_ac, app->diagnostic_voice_frames,
-                 (unsigned)app->diagnostic_input.left_clipped, (unsigned)app->diagnostic_input.right_clipped);
+                 (unsigned)app->diagnostic_input.left_clipped, (unsigned)app->diagnostic_input.right_clipped,
+                 app->diagnostic_reference_frames[0], app->diagnostic_reference_frames[1]);
         app->replay = app->frames;
         app->diagnostic_gain = diagnostic_replay_gain(app);
         start_playback(app, false);
@@ -742,6 +745,38 @@ static unsigned frame_ac_level(const int16_t samples[JZ_AUDIO_FRAME_SAMPLES])
         energy += delta >= 0 ? delta : -delta;
     }
     return (unsigned)(energy / JZ_AUDIO_FRAME_SAMPLES);
+}
+
+/* Goertzel analysis of two optional acoustic reference tones. Log only counts
+ * of frames dominated by a test frequency, with no raw microphone data. */
+static void count_reference_frames(app_t *app)
+{
+    // Twice cosine of 2πf/fs for 800 Hz and 1500 Hz on the 16 kHz stream.
+    const float coeff[] = { 1.90211303f, 1.66293922f };
+    float previous[2] = {0};
+    float previous2[2] = {0};
+    int32_t sum = 0;
+    float squared = 0.0f;
+    for (size_t i = 0; i < JZ_AUDIO_FRAME_SAMPLES; ++i) {
+        const float sample = app->pcm[i];
+        sum += app->pcm[i];
+        squared += sample * sample;
+        for (size_t j = 0; j < 2; ++j) {
+            const float state = sample + coeff[j] * previous[j] - previous2[j];
+            previous2[j] = previous[j];
+            previous[j] = state;
+        }
+    }
+    // Both tones fall exactly on DFT bins. De-mean the total energy so DC
+    // cannot dominate the comparison. Require a majority of energy in one bin.
+    const float threshold = 0.30f * (squared * JZ_AUDIO_FRAME_SAMPLES - (float)sum * sum);
+    for (size_t j = 0; j < 2; ++j) {
+        const float power = previous[j] * previous[j] + previous2[j] * previous2[j]
+                            - coeff[j] * previous[j] * previous2[j];
+        if (power > threshold) {
+            ++app->diagnostic_reference_frames[j];
+        }
+    }
 }
 
 static void capture_step(app_t *app)
@@ -771,6 +806,9 @@ static void capture_step(app_t *app)
             app->diagnostic_mono_ac = level;
         }
         app->diagnostic_voice_frames += level >= VOICE_MIN_AC;
+        if (level >= VOICE_MIN_AC) {
+            count_reference_frames(app);
+        }
     } else {
         if (level >= VOICE_MIN_AC) {
             if (app->voiced_frames < VOICE_START_FRAMES) {

@@ -21,10 +21,13 @@ enum {
     PAIRING_NUMBER_MAX = 999999,
     TUNER_START_ANGLE = 135,
     TUNER_SWEEP = 270,
-    TUNER_RADIUS = 140,
-    TUNER_STROKE = 19,
-    TUNER_TOUCH_PAD = 18,
-    TUNER_END_SLOP = 9,
+    TUNER_RADIUS = 146,
+    TUNER_STROKE = 29,
+    TUNER_TOUCH_PAD = 24,
+    TUNER_DRAG_PAD = 34,
+    TUNER_RELEASE_PAD = 43,
+    TUNER_END_SLOP = 12,
+    TUNER_RELEASE_ANGLE_DELTA = 22,
     SETTINGS_NAV = 0x100,
     INK = 0xF4F7F5,
     MUTED = 0xADB8B8,
@@ -71,15 +74,16 @@ static const lv_image_dsc_t jz_producer_image = {
 
 typedef struct {
     const char *mode;
+    const char *language_code;
     const char *chat_title;
     const char *speak;
     jz_ui_event_t select_event;
 } language_ui_t;
 
 static const language_ui_t languages[JZ_UI_LANG_COUNT] = {
-    [JZ_UI_LANG_EN] = {"中英", "中英对话", "说英语", JZ_UI_EVT_SELECT_EN},
-    [JZ_UI_LANG_JA] = {"中日", "中日对话", "说日语", JZ_UI_EVT_SELECT_JA},
-    [JZ_UI_LANG_KO] = {"中韩", "中韩对话", "说韩语", JZ_UI_EVT_SELECT_KO},
+    [JZ_UI_LANG_EN] = {"中英", "EN", "中英对话", "说英语", JZ_UI_EVT_SELECT_EN},
+    [JZ_UI_LANG_JA] = {"中日", "JA", "中日对话", "说日语", JZ_UI_EVT_SELECT_JA},
+    [JZ_UI_LANG_KO] = {"中韩", "KO", "中韩对话", "说韩语", JZ_UI_EVT_SELECT_KO},
 };
 
 typedef struct {
@@ -156,6 +160,8 @@ static struct {
     lv_obj_t *translated;
     lv_obj_t *full_text_hint;
     button_t mode[JZ_UI_LANG_COUNT];
+    lv_obj_t *mode_code[JZ_UI_LANG_COUNT];
+    lv_obj_t *mode_mark[JZ_UI_LANG_COUNT];
     button_t local;
     button_t other;
     button_t speak;
@@ -387,14 +393,19 @@ static void add_frame(lv_obj_t *screen)
 
 static void build_home(void)
 {
-    center_label(ui.page_root, "饺子游", &jz_font_heading, INK, 69, 244);
+    center_label(ui.page_root, "语音翻译", &jz_font_body, INK, 88, 244);
     for (unsigned i = 0; i < JZ_UI_LANG_COUNT; ++i) {
         ui.mode[i] = button(ui.page_root, languages[i].mode, languages[i].select_event,
-                            88, 122 + i * 66, 290, 56, SURFACE, INK);
-        lv_obj_set_style_radius(ui.mode[i].object, 21, LV_PART_MAIN);
+                            68 + i * 114, 152, 102, 116, SURFACE, INK);
+        lv_obj_t *tile = ui.mode[i].object;
+        lv_obj_set_style_radius(tile, 24, LV_PART_MAIN);
         lv_obj_set_style_text_font(ui.mode[i].label, &jz_font_heading, LV_PART_MAIN);
+        lv_obj_align(ui.mode[i].label, LV_ALIGN_TOP_MID, 0, 31);
+        ui.mode_code[i] = label(tile, languages[i].language_code, &jz_font_ui, MUTED, LV_TEXT_ALIGN_CENTER, 10, 76, 82);
+        lv_obj_set_style_text_letter_space(ui.mode_code[i], 2, LV_PART_MAIN);
+        ui.mode_mark[i] = panel(tile, 38, 15, 26, 4, JADE, JADE, LV_RADIUS_CIRCLE);
     }
-    button(ui.page_root, "开始对话", JZ_UI_EVT_START, 113, 329, 240, 58, JADE, JADE_INK);
+    button(ui.page_root, "开始对话", JZ_UI_EVT_START, 113, 319, 240, 63, JADE, JADE_INK);
     button(ui.page_root, "设置", JZ_UI_EVT_OPEN_SETTINGS, 171, 396, 124, 46, CONTROL, INK);
 }
 
@@ -521,15 +532,21 @@ static void show_tuner_position(uint8_t position)
     set_text(ui.settings.tuner_value, value);
 }
 
-static bool tuner_angle(lv_obj_t *object, const lv_point_t *point, int *angle)
+static bool tuner_angle(lv_event_t *event, int radial_pad, int *angle)
 {
+    lv_indev_t *input = lv_event_get_indev(event);
+    if (!input || lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER) {
+        return false;
+    }
+    lv_point_t point;
+    lv_indev_get_point(input, &point);
     lv_area_t area;
-    lv_obj_get_coords(object, &area);
-    const int x = point->x - (area.x1 + lv_area_get_width(&area) / 2);
-    const int y = point->y - (area.y1 + lv_area_get_height(&area) / 2);
+    lv_obj_get_coords(ui.settings.touch, &area);
+    const int x = point.x - (area.x1 + lv_area_get_width(&area) / 2);
+    const int y = point.y - (area.y1 + lv_area_get_height(&area) / 2);
     const int radius_squared = x * x + y * y;
-    const int inside = TUNER_RADIUS - TUNER_STROKE - TUNER_TOUCH_PAD;
-    const int outside = TUNER_RADIUS + TUNER_TOUCH_PAD;
+    const int inside = TUNER_RADIUS - TUNER_STROKE - radial_pad;
+    const int outside = TUNER_RADIUS + radial_pad;
     if (radius_squared < inside * inside || radius_squared > outside * outside) {
         return false;
     }
@@ -544,14 +561,8 @@ static bool tuner_angle(lv_obj_t *object, const lv_point_t *point, int *angle)
 
 static bool preview_tuner_point(lv_event_t *event, bool first)
 {
-    lv_indev_t *input = lv_event_get_indev(event);
-    if (!input || lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER) {
-        return false;
-    }
-    lv_point_t point;
     int angle;
-    lv_indev_get_point(input, &point);
-    if (!tuner_angle(ui.settings.touch, &point, &angle) ||
+    if (!tuner_angle(event, first ? TUNER_TOUCH_PAD : TUNER_DRAG_PAD, &angle) ||
         (!first && LV_ABS(angle - ui.settings.last_angle) > 180)) {
         return false;
     }
@@ -580,9 +591,12 @@ static void on_tuner_event(lv_event_t *event)
             preview_tuner_point(event, false);
         }
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        int release_angle;
         const bool changed = ui.settings.editing && available && code == LV_EVENT_RELEASED &&
-                             preview_tuner_point(event, false);
+                             tuner_angle(event, TUNER_RELEASE_PAD, &release_angle) &&
+                             LV_ABS(release_angle - ui.settings.last_angle) <= TUNER_RELEASE_ANGLE_DELTA;
         ui.settings.editing = false;
+        // The touch driver reports its last sample at lift. Keep the last valid preview.
         const uint8_t position = (uint8_t)lv_arc_get_value(ui.settings.arc);
         if (changed && position != saved_tuner_position() && ui.on_event) {
             const tuner_config_t *config = current_tuner();
@@ -1037,6 +1051,8 @@ void jz_ui_set_state(const jz_ui_state_t *state)
                 lv_obj_set_style_bg_color(mode, lv_color_hex(selected ? JADE_SURFACE : SURFACE), 0);
                 lv_obj_set_style_border_color(mode, lv_color_hex(selected ? JADE : LINE), 0);
                 set_text_color(mode, selected ? JADE_TEXT : INK);
+                set_text_color(ui.mode_code[i], selected ? JADE_TEXT : MUTED);
+                set_visible(ui.mode_mark[i], selected);
             }
         }
         break;
